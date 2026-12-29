@@ -1,5 +1,8 @@
 //! Bounded HTTP/1.1 application bridge.
+mod limits;
 mod websocket;
+
+use limits::RuntimeLimits;
 
 use bytes::Bytes;
 use eggserve_primitives::canonical::{
@@ -281,6 +284,7 @@ impl Drop for DisconnectGuard {
 #[pyclass]
 struct Responder {
     is_head: bool,
+    limits: RuntimeLimits,
     sender: Mutex<Option<oneshot::Sender<Reply>>>,
     disconnect: Arc<Disconnect>,
     stream: Mutex<Option<StreamProducer>>,
@@ -344,13 +348,13 @@ impl Responder {
         body: &Bound<'_, PyBytes>,
     ) -> PyResult<()> {
         if !(200..=599).contains(&status)
-            || headers.len() > MAX_HEADER_FIELDS
+            || headers.len() > self.limits.max_response_header_fields
             || headers
                 .iter()
                 .map(|(n, v)| n.len().saturating_add(v.len()))
                 .sum::<usize>()
-                > MAX_HEADER_BYTES
-            || body.as_bytes().len() > MAX_BUFFER
+                > self.limits.max_response_header_bytes
+            || body.as_bytes().len() > self.limits.max_buffered_response_bytes
         {
             return Err(PyValueError::new_err("response exceeds supported bounds"));
         }
@@ -370,12 +374,12 @@ impl Responder {
     ) -> PyResult<()> {
         if !self.is_head
             || !(200..=599).contains(&status)
-            || headers.len() > MAX_HEADER_FIELDS
+            || headers.len() > self.limits.max_response_header_fields
             || headers
                 .iter()
                 .map(|(n, v)| n.len().saturating_add(v.len()))
                 .sum::<usize>()
-                > MAX_HEADER_BYTES
+                > self.limits.max_response_header_bytes
         {
             return Err(PyValueError::new_err("invalid HEAD response"));
         }
@@ -398,12 +402,12 @@ impl Responder {
         declared: Option<u64>,
     ) -> PyResult<()> {
         if !(200..=599).contains(&status)
-            || headers.len() > MAX_HEADER_FIELDS
+            || headers.len() > self.limits.max_response_header_fields
             || headers
                 .iter()
                 .map(|(n, v)| n.len().saturating_add(v.len()))
                 .sum::<usize>()
-                > MAX_HEADER_BYTES
+                > self.limits.max_response_header_bytes
         {
             return Err(PyValueError::new_err("invalid file response"));
         }
@@ -454,12 +458,12 @@ impl Responder {
 
     fn start_stream(&self, status: u16, headers: Vec<(Vec<u8>, Vec<u8>)>) -> PyResult<()> {
         if !(200..=599).contains(&status)
-            || headers.len() > MAX_HEADER_FIELDS
+            || headers.len() > self.limits.max_response_header_fields
             || headers
                 .iter()
                 .map(|(n, v)| n.len().saturating_add(v.len()))
                 .sum::<usize>()
-                > MAX_HEADER_BYTES
+                > self.limits.max_response_header_bytes
         {
             return Err(PyValueError::new_err("response exceeds supported bounds"));
         }
@@ -627,6 +631,7 @@ struct Bridge {
     permits: Arc<Semaphore>,
     websockets: bool,
     http_duplex: bool,
+    limits: RuntimeLimits,
 }
 
 fn response_from_app(
@@ -698,7 +703,7 @@ impl Service for Bridge {
 
     fn request_body_policy(&self, _: &RequestHead) -> RequestBodyPolicy {
         RequestBodyPolicy::Stream {
-            max_bytes: MAX_BUFFER as u64,
+            max_bytes: self.limits.max_request_body_bytes,
         }
     }
 
@@ -718,6 +723,7 @@ impl Service for Bridge {
                 armed: true,
             };
             // Attach to schedule Python work, not wait for it.
+            let limits = self.limits;
             let schedule = tokio::task::spawn_blocking(move || {
                 Python::attach(|py| -> PyResult<()> {
                     let spec = PyDict::new(py);
@@ -746,6 +752,7 @@ impl Service for Bridge {
                         py,
                         Responder {
                             is_head: head.method().is_head(),
+                            limits,
                             sender: Mutex::new(Some(sender)),
                             disconnect,
                             stream: Mutex::new(None),
@@ -859,7 +866,7 @@ impl Drop for NativeServer {
 }
 
 #[pyfunction]
-#[pyo3(signature = (dispatcher, host, port, max_tasks, websockets=true, http_duplex=None))]
+#[pyo3(signature = (dispatcher, host, port, max_tasks, websockets=true, http_duplex=None, limits=None))]
 fn start_native(
     py: Python<'_>,
     dispatcher: Py<PyAny>,
@@ -868,6 +875,7 @@ fn start_native(
     max_tasks: usize,
     websockets: bool,
     http_duplex: Option<bool>,
+    limits: Option<RuntimeLimits>,
 ) -> PyResult<NativeServer> {
     let ip = host
         .parse::<std::net::IpAddr>()
@@ -877,6 +885,8 @@ fn start_native(
             "host must be loopback; max_tasks must be in 1..=256",
         ));
     }
+    let limits = limits.unwrap_or_default();
+    limits.validate()?;
     let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(1);
     let thread = std::thread::Builder::new()
         .name("eggdrop-io".into())
@@ -891,12 +901,18 @@ fn start_native(
                 runtime.block_on(async {
                     let cfg = RuntimeConfig::builder()
                         .bind(SocketAddr::new(ip, port))
-                        .max_connections(64)
+                        .max_connections(limits.max_connections)
                         .max_in_flight_requests(max_tasks)
                         .max_active_tunnels(max_tasks)
-                        .max_request_body_bytes(MAX_BUFFER as u64)
-                        .handler_timeout(Duration::from_secs(10))
-                        .response_write_timeout(Duration::from_secs(10))
+                        .max_request_body_bytes(limits.max_request_body_bytes)
+                        .max_headers(limits.max_request_header_fields)
+                        .max_header_bytes(limits.max_request_header_bytes)
+                        .header_read_timeout(Duration::from_secs_f64(limits.header_read_timeout))
+                        .body_read_timeout(Duration::from_secs_f64(limits.body_read_timeout))
+                        .handler_timeout(Duration::from_secs_f64(limits.handler_timeout))
+                        .response_write_timeout(Duration::from_secs_f64(
+                            limits.response_write_timeout,
+                        ))
                         .stream_chunk_size(STREAM_CHUNK)
                         .graceful_shutdown_timeout(Duration::from_secs(3))
                         .build()
@@ -910,6 +926,7 @@ fn start_native(
                             permits: Arc::new(Semaphore::new(max_tasks)),
                             websockets,
                             http_duplex: http_duplex.unwrap_or(websockets),
+                            limits,
                         })
                         .await
                         .map_err(|e| e.to_string())?;

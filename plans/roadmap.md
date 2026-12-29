@@ -22,7 +22,11 @@
    WSGI qualification includes Flask, Django and stdlib reference wire tests.
    Continue ASGI completeness and adapter-specific compatibility.
 4. **M3:** ASGI WebSocket codec on EggServe's tunnel capability with bounded
-   native I/O; RSGI 1.6 WebSocket adapter over the same bounded native transport. Supervisor, worker
+   native I/O; RSGI 1.6 WebSocket adapter over the same bounded native transport.
+   Shared listener limits expose validated finite resource/deadline settings.
+   ASGI HTTP denial-response extension requires an upstream service-level
+   close-after-response contract; ordinary tunnel denial leaves H1 reuse possible.
+   Supervisor, worker
    restart, prebound listeners, Unix sockets, user-facing CLI/config, metrics,
    meaningful load/soak/chaos tests. Never claim thread-kill isolation.
 5. **M4:** platform artifact matrix, verified ordinary and free-threaded

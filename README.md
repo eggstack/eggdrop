@@ -35,6 +35,10 @@ Open <http://127.0.0.1:8000/>. Press Ctrl-C to stop the example.
 
 For framework examples, use Python 3.12 or newer and install `requirements-framework.txt` in the same environment. Each example listens only on loopback. The guides explain application factories, lifecycle, worker limits, streaming and shutdown.
 
+All four classes accept the same immutable `Limits` configuration for per-listener
+connection and resource ceilings. See the [configuration reference](docs/reference/configuration.md)
+and [runnable example](examples/limits_app.py).
+
 ## Documentation
 
 - [Installation](docs/installation.md)
