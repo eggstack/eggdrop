@@ -5,12 +5,10 @@ from urllib.parse import unquote_to_bytes
 
 from . import _native
 from ._lifespan import Lifespan, validate_timeout
+from ._limits import Limits, validate_limits
 from ._websocket import run_websocket
 
-_MAX_BUFFER = 1024 * 1024
 _STREAM_CHUNK = 64 * 1024
-_MAX_HEADERS = 100
-_MAX_HEADER_BYTES = 32 * 1024
 
 
 class _HTTPDrainError(RuntimeError):
@@ -25,11 +23,12 @@ class Server:
     _defer_abandoned_receive = True
 
     def __init__(self, app, *, host="127.0.0.1", port=8000, max_tasks=16,
-                 lifespan="auto", lifespan_timeout=10.0):
+                 lifespan="auto", lifespan_timeout=10.0, limits=None):
         if not callable(app):
             raise TypeError("app must be callable")
         if lifespan not in ("auto", "on", "off"):
             raise ValueError("lifespan must be auto, on or off")
+        self._limits = validate_limits(limits)
         self.lifespan = lifespan
         self.lifespan_timeout = validate_timeout(lifespan_timeout)
         self.app = app
@@ -45,6 +44,10 @@ class Server:
         self._starting = False
 
     @property
+    def limits(self):
+        return self._limits
+
+    @property
     def address(self):
         if self._server is None:
             raise RuntimeError("server not started")
@@ -58,7 +61,7 @@ class Server:
         try:
             await self._start_lifespan()
             # Direct bind avoids orphaning native startup on cancellation.
-            self._server = _native.start_native(self._submit, self.host, self.port, self.max_tasks, self._websockets, self._http_duplex)
+            self._server = _native.start_native(self._submit, self.host, self.port, self.max_tasks, self._websockets, self._http_duplex, self.limits)
         except BaseException:
             if self._lifespan is not None:
                 lifecycle, self._lifespan = self._lifespan, None
@@ -207,7 +210,7 @@ class Server:
                     if not isinstance(name, bytes) or not isinstance(value, bytes):
                         raise TypeError("headers must be byte pairs")
                     total += len(name) + len(value)
-                    if len(headers) >= _MAX_HEADERS or total > _MAX_HEADER_BYTES:
+                    if len(headers) >= self.limits.max_response_header_fields or total > self.limits.max_response_header_bytes:
                         raise ValueError("response headers exceed limit")
                     headers.append((name, value))
                 started = True
@@ -231,7 +234,7 @@ class Server:
                                 break
                             await ready.wait()
                 else:
-                    if len(data) + len(chunk) > _MAX_BUFFER:
+                    if len(data) + len(chunk) > self.limits.max_buffered_response_bytes:
                         raise ValueError("response body exceeds limit")
                     data.extend(chunk)
                 if not more:

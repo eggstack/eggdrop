@@ -31,6 +31,7 @@ pub(super) struct WebSocketResponder {
     signal: Arc<Disconnect>,
     close_info: CloseInfo,
     permit: Mutex<Option<OwnedSemaphorePermit>>,
+    limits: RuntimeLimits,
     accept_key: String,
     protocols: Vec<String>,
 }
@@ -171,7 +172,7 @@ impl WebSocketResponder {
             return Err(closed_error());
         }
         let data = data.as_bytes();
-        if data.len() > MAX_BUFFER {
+        if data.len() > self.limits.max_websocket_message_bytes {
             return Err(value_error());
         }
         let message = match kind {
@@ -303,6 +304,7 @@ impl Bridge {
             armed: true,
         };
         let dispatcher = Arc::clone(&self.dispatcher);
+        let limits = self.limits;
         let schedule = tokio::task::spawn_blocking(move || {
             Python::attach(|py| -> PyResult<()> {
                 let scope = PyDict::new(py);
@@ -334,6 +336,7 @@ impl Bridge {
                         signal,
                         close_info: info,
                         permit: Mutex::new(Some(permit)),
+                        limits,
                         accept_key,
                         protocols,
                     },
@@ -354,7 +357,7 @@ impl Bridge {
         match result {
             Handshake::Accept(headers, ready) => capability
                 .accept(headers, move |io| async move {
-                    run_socket(io, guard, close_info, write_rx, read_rx, ready).await;
+                    run_socket(io, guard, close_info, write_rx, read_rx, ready, limits).await;
                 })
                 .map_err(|_| ServiceError::internal("WebSocket handshake failed")),
             Handshake::Deny => Err(ServiceError::rejected(403, "WebSocket denied")),
@@ -427,11 +430,12 @@ async fn write_socket(
     socket: &mut WriteHalf,
     writes: &mut mpsc::Receiver<WriteCommand>,
     runtime: &tokio::runtime::Handle,
+    timeout: Duration,
 ) -> bool {
     while let Some(command) = writes.recv().await {
         let closing = matches!(command.message, Message::Close(_));
         let ok = matches!(
-            tokio::time::timeout(Duration::from_secs(10), socket.send(command.message)).await,
+            tokio::time::timeout(timeout, socket.send(command.message)).await,
             Ok(Ok(()))
         );
         deliver_read(
@@ -454,14 +458,15 @@ async fn run_socket(
     mut writes: mpsc::Receiver<WriteCommand>,
     mut reads: mpsc::Receiver<Callback>,
     ready: Callback,
+    limits: RuntimeLimits,
 ) {
     let runtime = guard.runtime.clone();
     let config = WebSocketConfig::default()
         .read_buffer_size(16 * 1024)
         .write_buffer_size(0)
-        .max_write_buffer_size(2 * MAX_BUFFER)
-        .max_message_size(Some(MAX_BUFFER))
-        .max_frame_size(Some(MAX_BUFFER))
+        .max_write_buffer_size(2 * limits.max_websocket_message_bytes)
+        .max_message_size(Some(limits.max_websocket_message_bytes))
+        .max_frame_size(Some(limits.max_websocket_message_bytes))
         .accept_unmasked_frames(false);
     let socket = WebSocketStream::from_raw_socket(io, Role::Server, Some(config)).await;
     let (mut sink, mut stream) = socket.split();
@@ -471,7 +476,7 @@ async fn run_socket(
         tokio::pin!(reader);
         tokio::select! {
             end = &mut reader => end,
-            sent_close = write_socket(&mut sink, &mut writes, &runtime) => {
+            sent_close = write_socket(&mut sink, &mut writes, &runtime, Duration::from_secs_f64(limits.response_write_timeout)) => {
                 if sent_close {
                     tokio::time::timeout(Duration::from_secs(1), reader).await.unwrap_or(ReadEnd::Lost)
                 } else {

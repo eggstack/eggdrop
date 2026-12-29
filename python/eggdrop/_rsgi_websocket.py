@@ -4,7 +4,7 @@ import contextlib
 from dataclasses import dataclass
 from enum import IntEnum
 
-from . import _MAX_BUFFER
+from ._limits import validate_limits
 from .rsgi import ProtocolClosed, ProtocolError, Scope
 
 
@@ -23,7 +23,8 @@ class WebsocketMessage:
 class WebsocketProtocol:
     """A single WebSocket handshake and connection."""
 
-    def __init__(self, responder, disconnected):
+    def __init__(self, responder, disconnected, limits=None):
+        self._limits = validate_limits(limits)
         self._responder = responder
         self._disconnected = disconnected
         self._loop = asyncio.get_running_loop()
@@ -193,17 +194,17 @@ class WebsocketTransport:
     async def send_bytes(self, data):
         if not isinstance(data, bytes):
             raise TypeError("WebSocket bytes required")
-        if len(data) > _MAX_BUFFER:
+        if len(data) > self._protocol._limits.max_websocket_message_bytes:
             raise ProtocolError("WebSocket message exceeds limit")
         await self._protocol._send("bytes", data)
 
     async def send_str(self, data):
         if not isinstance(data, str):
             raise TypeError("WebSocket string required")
-        if len(data) > _MAX_BUFFER:
+        if len(data) > self._protocol._limits.max_websocket_message_bytes:
             raise ProtocolError("WebSocket message exceeds limit")
         encoded = data.encode("utf-8")
-        if len(encoded) > _MAX_BUFFER:
+        if len(encoded) > self._protocol._limits.max_websocket_message_bytes:
             raise ProtocolError("WebSocket message exceeds limit")
         await self._protocol._send("text", encoded)
 
@@ -212,7 +213,7 @@ async def run_websocket(owner, raw_scope, responder, disconnected):
     if responder.closed:
         responder.release_app()
         return
-    protocol = WebsocketProtocol(responder, disconnected)
+    protocol = WebsocketProtocol(responder, disconnected, owner.limits)
 
     async def invoke():
         try:

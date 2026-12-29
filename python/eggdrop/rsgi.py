@@ -8,7 +8,8 @@ import os
 import threading
 from urllib.parse import unquote_to_bytes
 
-from . import Server, ThreadedServer, _MAX_BUFFER, _MAX_HEADERS, _MAX_HEADER_BYTES, _STREAM_CHUNK
+from . import Server, ThreadedServer, _STREAM_CHUNK
+from ._limits import validate_limits
 from ._threaded import _Worker
 from ._wsgi import _TOKEN
 
@@ -96,7 +97,7 @@ class Scope:
         )
 
 
-def _headers(status, headers):
+def _headers(status, headers, limits):
     if type(status) is not int or not 200 <= status <= 599:
         raise ProtocolError("invalid response status")
     pairs = []
@@ -118,7 +119,7 @@ def _headers(status, headers):
                 raise ProtocolError("invalid response length")
         pair = (key.encode("ascii"), value.encode("utf-8"))
         total += len(pair[0]) + len(pair[1])
-        if len(pairs) >= _MAX_HEADERS or total > _MAX_HEADER_BYTES:
+        if len(pairs) >= limits.max_response_header_fields or total > limits.max_response_header_bytes:
             raise ProtocolError("response headers exceed limit")
         pairs.append(pair)
     return pairs, length
@@ -127,7 +128,8 @@ def _headers(status, headers):
 class HTTPProtocol:
     """Single HTTP request; direct synchronous response commitment, async I/O."""
 
-    def __init__(self, responder, disconnected, method):
+    def __init__(self, responder, disconnected, method, limits=None):
+        self._limits = validate_limits(limits)
         self._responder = responder
         self._disconnected = disconnected
         self._method = method
@@ -155,7 +157,7 @@ class HTTPProtocol:
         body = bytearray()
         while not self._eof:
             body.extend(await self._read_chunk())
-            if len(body) > _MAX_BUFFER:
+            if len(body) > self._limits.max_request_body_bytes:
                 raise ProtocolClosed("request body exceeds limit")
         return bytes(body)
 
@@ -220,8 +222,8 @@ class HTTPProtocol:
             return
         if not isinstance(body, bytes):
             raise TypeError("body must be bytes")
-        pairs, length = _headers(status, headers)
-        if len(body) > _MAX_BUFFER:
+        pairs, length = _headers(status, headers, self._limits)
+        if len(body) > self._limits.max_buffered_response_bytes:
             raise ProtocolError("buffered response exceeds limit; use response_stream")
         if self._method == "HEAD":
             self._responder.complete_head(status, pairs, len(body) if length is None else length)
@@ -246,7 +248,7 @@ class HTTPProtocol:
     def _response_file(self, status, headers, file, start, end):
         if self._state != "open":
             return
-        pairs, length = _headers(status, headers)
+        pairs, length = _headers(status, headers, self._limits)
         path = os.fspath(file)
         if not isinstance(path, str):
             raise TypeError("file response path must be str")
@@ -258,7 +260,7 @@ class HTTPProtocol:
     def response_stream(self, status=200, headers=()):
         if self._state != "open":
             raise ProtocolError("response already committed")
-        pairs, length = _headers(status, headers)
+        pairs, length = _headers(status, headers, self._limits)
         suppressed = self._method == "HEAD" or status in (204, 205, 304)
         if not suppressed:
             self._responder.start_stream(status, pairs)
@@ -373,7 +375,7 @@ class _RSGIOwner(Server):
         if responder.closed:
             responder.release_app()
             return
-        protocol = HTTPProtocol(responder, disconnected, raw_scope["method"])
+        protocol = HTTPProtocol(responder, disconnected, raw_scope["method"], self.limits)
 
         async def invoke():
             try:
@@ -439,7 +441,7 @@ class _RSGIWorker(_Worker):
             handler = getattr(target, "__rsgi__", target)
             if not callable(handler):
                 raise TypeError("RSGI application must be callable")
-            self.owner = _RSGIOwner(handler, lifespan="off")
+            self.owner = _RSGIOwner(handler, lifespan="off", limits=self.supervisor.limits)
             self.owner._loop = self.loop
             self._hook(target, "__rsgi_init__")
             initialized = True
@@ -499,7 +501,7 @@ class RSGIServer(ThreadedServer):
     _http_duplex = False
 
     def __init__(self, app, *, workers=1, app_factory=False, host="127.0.0.1",
-                 port=8000, max_tasks=16, lifecycle_timeout=10.0):
+                 port=8000, max_tasks=16, lifecycle_timeout=10.0, limits=None):
         if app_factory:
             factory = app
         else:
@@ -508,7 +510,7 @@ class RSGIServer(ThreadedServer):
             factory = lambda: app
         super().__init__(factory, app_factory=True, workers=workers, host=host,
                          port=port, max_tasks=max_tasks, lifespan="off",
-                         lifespan_timeout=lifecycle_timeout)
+                         lifespan_timeout=lifecycle_timeout, limits=limits)
 
     def _create_worker(self, index):
         return _RSGIWorker(self, index)
