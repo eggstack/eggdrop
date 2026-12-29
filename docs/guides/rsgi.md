@@ -1,6 +1,6 @@
-# RSGI HTTP applications
+# RSGI applications
 
-`eggdrop.RSGIServer` implements a bounded HTTP/1.1 subset of [RSGI 1.6](https://github.com/emmett-framework/granian/blob/1dea08ec6331c17fbbc6ef6c4a4b92847878fc98/docs/spec/RSGI.md), the interface used by the pinned Granian 2.8.10 reference. RSGI 2.0 uses a different interface and is not currently supported.
+`eggdrop.RSGIServer` implements a bounded HTTP/1.1 and WebSocket subset of [RSGI 1.6](https://github.com/emmett-framework/granian/blob/1dea08ec6331c17fbbc6ef6c4a4b92847878fc98/docs/spec/RSGI.md), the interface used by the pinned Granian 2.8.10 reference. RSGI 2.0 uses a different interface and is not currently supported.
 
 A coroutine accepts a typed scope and protocol. Unlike ASGI, response methods are synchronous, while body reads and stream sends are awaitable.
 
@@ -37,7 +37,7 @@ See the [runnable RSGI example](../../examples/rsgi_app.py) for GET, POST echo, 
 
 A request body is single-consumption. A second response does not replace a committed response. Response streaming uses the native bounded queue and awaitable backpressure. Failed committed streams close without a second status. Request and response length limits remain in force.
 
-The scope exposes lower-case string headers, including `get_all(name)` for duplicates, method, scheme, decoded path, raw query string, protocol/version and endpoint addresses. Like the reference, the string header mapping omits opaque non-ASCII values from `items` and `get_all`; applications that require raw header bytes should use ASGI. The supported scope is origin-form HTTP/1.1. WebSockets and full-duplex upload/download are not supported. Read the upload before opening its response stream. A complete response can finish before application cleanup; a disconnect watcher should be canceled once a response is sent.
+The scope exposes lower-case string headers, including `get_all(name)` for duplicates, method, scheme, decoded path, raw query string, protocol/version and endpoint addresses. Like the reference, the string header mapping omits opaque non-ASCII values from `items` and `get_all`; applications that require raw header bytes should use ASGI. The supported HTTP scope is origin-form HTTP/1.1. Full-duplex HTTP upload/download is not supported. Read the upload before opening its response stream. A complete response can finish before application cleanup; a disconnect watcher should be canceled once a response is sent.
 
 ## File responses
 
@@ -56,11 +56,55 @@ may finish before application cleanup, but ownership remains until file-open
 work and the application have exited. A blocked filesystem operation cannot
 be forcibly canceled inside the process.
 
+## WebSocket applications
+
+A WebSocket request uses the same application callable with `scope.proto == "ws"`,
+`scope.scheme == "http"` on the current cleartext listener and `scope.method == "GET"`.
+Its protocol object has different methods from HTTP:
+
+```python
+async def app(scope, protocol):
+    if scope.proto == "http":
+        protocol.response_str(200, [], "Connect a WebSocket")
+        return
+    if scope.path != "/socket":
+        protocol.close(404)
+        return
+    transport = await protocol.accept()
+    while True:
+        message = await transport.receive()
+        if message.kind == 0:
+            return
+        if message.kind == 1:
+            await transport.send_bytes(message.data)
+        elif message.kind == 2:
+            await transport.send_str(message.data)
+```
+
+Run [the WebSocket echo example](../../examples/rsgi_websocket_app.py) with
+`python examples/rsgi_websocket_app.py` and connect to
+`ws://127.0.0.1:8000/socket`. Before acceptance, synchronous `protocol.close(status)`
+rejects the upgrade with an empty HTTP response (default 403; final status 200–599).
+After acceptance it closes the WebSocket without interpreting the HTTP status as a
+WebSocket close code. Returning without accepting denies the upgrade; returning
+after accepting closes it. The stable RSGI 1.6 `accept()` has no subprotocol or
+response-header parameters, so no subprotocol is selected; use ASGI if required.
+The application remains responsible for authentication and Origin policy.
+
+The transport permits one pending receive and one pending send concurrently, and
+shares the same native admission, frame/message limits and bounded streaming queues
+as ASGI WebSockets. Incoming client close frames produce a message of kind 0 with
+`data=None`; later receives and abrupt disconnects raise `eggdrop.rsgi.ProtocolClosed`.
+Kind 1 is bytes, kind 2 is a string. Concurrent same-direction operations raise
+`ProtocolError`. A canceled pending receive retains its demand for the next receive.
+No extensions or custom close codes are exposed by this interface. Uncooperative
+cleanup retains the application slot; shutdown does not force-kill Python threads.
+
 ## Worker loops and lifecycle
 
 Each worker has its own Python loop and shares the native listener/admission limit. Set `app_factory=True` for a synchronous factory returning an independent app per worker; otherwise the same object is shared and must be thread-safe.
 
-Application objects may expose `__rsgi__` in preference to their default callable, and synchronous `__rsgi_init__(loop)` and `__rsgi_del__(loop)` hooks. Each hook receives its worker's stopped loop, so it can call `loop.run_until_complete(...)`. All initialization must succeed before the listener binds. HTTP application work drains before cleanup. Remaining worker tasks are canceled and drained before the stopped-loop del hook; the hook can use the loop to complete cleanup. Uncooperative Python threads cannot be force-stopped.
+Application objects may expose `__rsgi__` in preference to their default callable, and synchronous `__rsgi_init__(loop)` and `__rsgi_del__(loop)` hooks. Each hook receives its worker's stopped loop, so it can call `loop.run_until_complete(...)`. All initialization must succeed before the listener binds. HTTP application and WebSocket work drain before cleanup. Remaining worker tasks are canceled and drained before the stopped-loop del hook; the hook can use the loop to complete cleanup. Uncooperative Python threads cannot be force-stopped.
 
 Free-threaded CPython plus compatible dependencies support CPU parallelism across workers. Use the [installation guide](../installation.md) and [configuration reference](../reference/configuration.md).
 

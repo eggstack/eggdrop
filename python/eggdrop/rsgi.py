@@ -1,4 +1,4 @@
-"""RSGI 1.6 HTTP interface over the native EggServe request bridge."""
+"""RSGI 1.6 interfaces over the native EggServe bridge."""
 import asyncio
 from collections.abc import Mapping
 import contextlib
@@ -87,10 +87,11 @@ class Scope:
 
     @classmethod
     def _from_raw(cls, raw):
+        ws = raw.get("type") == "websocket"
         return cls(
-            "http", "1.6", "1" if raw["http_version"] == "1.0" else raw["http_version"],
-            _address(raw["server"]), _address(raw["client"]), raw["scheme"],
-            raw["method"], unquote_to_bytes(raw["raw_path"]).decode("utf-8", "replace"),
+            "ws" if ws else "http", "1.6", "1" if raw["http_version"] == "1.0" else raw["http_version"],
+            _address(raw["server"]), _address(raw["client"]), "http" if ws else raw["scheme"],
+            "GET" if ws else raw["method"], unquote_to_bytes(raw["raw_path"]).decode("utf-8", "replace"),
             raw["query_string"].decode("ascii"), Headers._from_wire(raw["headers"]), None,
         )
 
@@ -364,6 +365,10 @@ class _HTTPStream:
 
 
 class _RSGIOwner(Server):
+    async def _run_websocket(self, raw_scope, responder, disconnected):
+        from ._rsgi_websocket import run_websocket
+        await run_websocket(self, raw_scope, responder, disconnected)
+
     async def _run(self, raw_scope, responder, disconnected, receive_done):
         if responder.closed:
             responder.release_app()
@@ -488,9 +493,10 @@ class _RSGIWorker(_Worker):
 
 
 class RSGIServer(ThreadedServer):
-    """Serve RSGI 1.6 HTTP applications on one or more Python loop threads."""
+    """Serve RSGI 1.6 HTTP and WebSocket applications on loop threads."""
 
-    _websockets = False
+    _websockets = True
+    _http_duplex = False
 
     def __init__(self, app, *, workers=1, app_factory=False, host="127.0.0.1",
                  port=8000, max_tasks=16, lifecycle_timeout=10.0):
@@ -509,3 +515,6 @@ class RSGIServer(ThreadedServer):
 
     def _ready_timeout(self):
         return self.lifespan_timeout + 2
+
+
+from ._rsgi_websocket import WebsocketMessage, WebsocketMessageType, WebsocketProtocol, WebsocketTransport

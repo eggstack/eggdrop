@@ -21,6 +21,7 @@ class Server:
     """Serve ASGI applications on one asyncio loop and a loopback listener."""
 
     _websockets = True
+    _http_duplex = True
     _defer_abandoned_receive = True
 
     def __init__(self, app, *, host="127.0.0.1", port=8000, max_tasks=16,
@@ -57,7 +58,7 @@ class Server:
         try:
             await self._start_lifespan()
             # Direct bind avoids orphaning native startup on cancellation.
-            self._server = _native.start_native(self._submit, self.host, self.port, self.max_tasks, self._websockets)
+            self._server = _native.start_native(self._submit, self.host, self.port, self.max_tasks, self._websockets, self._http_duplex)
         except BaseException:
             if self._lifespan is not None:
                 lifecycle, self._lifespan = self._lifespan, None
@@ -103,12 +104,15 @@ class Server:
         ) or responder.closed:
             return
         if raw_scope.get("type") == "websocket":
-            task = self._loop.create_task(run_websocket(self, raw_scope, responder, disconnected))
+            task = self._loop.create_task(self._run_websocket(raw_scope, responder, disconnected))
         else:
             task = self._loop.create_task(self._run(raw_scope, responder, disconnected, receive_done))
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
         return task
+
+    async def _run_websocket(self, raw_scope, responder, disconnected):
+        await run_websocket(self, raw_scope, responder, disconnected)
 
     async def _run(self, raw_scope, responder, disconnected, receive_done):
         if responder.closed:

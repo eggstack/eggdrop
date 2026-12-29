@@ -10,8 +10,13 @@ use tokio_tungstenite::tungstenite::{
 use tokio_tungstenite::WebSocketStream;
 
 type Callback = Py<PyAny>;
-type Handshake = Result<Option<(HeaderBlock, Callback)>, ()>;
-type CloseInfo = Arc<Mutex<(u16, String)>>;
+enum Handshake {
+    Accept(HeaderBlock, Callback),
+    Deny,
+    DenyStatus(u16),
+    Failed,
+}
+type CloseInfo = Arc<Mutex<(u16, String, bool)>>;
 
 struct WriteCommand {
     message: Message,
@@ -63,7 +68,15 @@ impl WebSocketResponder {
     fn close_info(&self) -> PyResult<(u16, String)> {
         self.close_info
             .lock()
-            .map(|v| v.clone())
+            .map(|v| (v.0, v.1.clone()))
+            .map_err(|_| closed_error())
+    }
+
+    #[getter]
+    fn peer_closed(&self) -> PyResult<bool> {
+        self.close_info
+            .lock()
+            .map(|v| v.2)
             .map_err(|_| closed_error())
     }
 
@@ -117,11 +130,18 @@ impl WebSocketResponder {
             }
             block.push_bytes(name, value).map_err(|_| value_error())?;
         }
-        self.handshake(Ok(Some((block, callback))))
+        self.handshake(Handshake::Accept(block, callback))
     }
 
     fn deny(&self) -> PyResult<()> {
-        self.handshake(Ok(None))
+        self.handshake(Handshake::Deny)
+    }
+
+    fn deny_status(&self, status: u16) -> PyResult<()> {
+        if !(200..=599).contains(&status) {
+            return Err(value_error());
+        }
+        self.handshake(Handshake::DenyStatus(status))
     }
 
     fn request_read(&self, callback: Callback) -> PyResult<bool> {
@@ -157,6 +177,7 @@ impl WebSocketResponder {
         let message = match kind {
             "text" => Message::Text(std::str::from_utf8(data).map_err(|_| value_error())?.into()),
             "bytes" => Message::Binary(Bytes::copy_from_slice(data)),
+            "close_empty" if data.is_empty() && reason.is_empty() => Message::Close(None),
             "close" => {
                 if !(matches!(code, 1000..=1003 | 1007..=1009 | 1011..=1014 | 3000..=4999))
                     || reason.len() > 123
@@ -180,7 +201,7 @@ impl WebSocketResponder {
 
     fn fail(&self) -> PyResult<()> {
         if self.handshake.lock().map_err(|_| closed_error())?.is_some() {
-            self.handshake(Err(()))
+            self.handshake(Handshake::Failed)
         } else {
             self.writes.lock().map_err(|_| closed_error())?.take();
             Ok(())
@@ -274,7 +295,7 @@ impl Bridge {
         let (writes, write_rx) = mpsc::channel(1);
         let (reads, read_rx) = mpsc::channel(1);
         let signal = Arc::new(Disconnect::default());
-        let close_info = Arc::new(Mutex::new((1006, String::new())));
+        let close_info = Arc::new(Mutex::new((1006, String::new(), false)));
         let info = Arc::clone(&close_info);
         let guard = DisconnectGuard {
             signal: Arc::clone(&signal),
@@ -331,13 +352,20 @@ impl Bridge {
             result = receiver => result.map_err(|_| ServiceError::internal("application dropped handshake"))?,
         };
         match result {
-            Ok(Some((headers, ready))) => capability
+            Handshake::Accept(headers, ready) => capability
                 .accept(headers, move |io| async move {
                     run_socket(io, guard, close_info, write_rx, read_rx, ready).await;
                 })
                 .map_err(|_| ServiceError::internal("WebSocket handshake failed")),
-            Ok(None) => Err(ServiceError::rejected(403, "WebSocket denied")),
-            Err(()) => Err(ServiceError::internal("application failed")),
+            Handshake::Deny => Err(ServiceError::rejected(403, "WebSocket denied")),
+            Handshake::DenyStatus(status) => Response::builder()
+                .status(
+                    StatusCode::new(status)
+                        .map_err(|_| ServiceError::internal("invalid denial"))?,
+                )
+                .body(ResponseBody::Bytes(Vec::new()))
+                .map_err(|_| ServiceError::internal("response construction")),
+            Handshake::Failed => Err(ServiceError::internal("application failed")),
         }
     }
 }
@@ -363,7 +391,7 @@ async fn read_socket(
     loop {
         if callback.is_some() && pending.is_some() {
             let (kind, data) = pending.take().unwrap();
-            deliver_read(runtime, callback.take().unwrap(), kind, data);
+            let _ = deliver_read_task(runtime, callback.take().unwrap(), kind, data).await;
         }
         tokio::select! {
             request = reads.recv(), if reads_open && callback.is_none() => match request {
@@ -455,7 +483,7 @@ async fn run_socket(
     let close = match end {
         ReadEnd::Peer(code, reason) => {
             let _ = tokio::time::timeout(Duration::from_secs(1), sink.flush()).await;
-            (code, reason)
+            (code, reason, true)
         }
         ReadEnd::Invalid(code) => {
             let _ = tokio::time::timeout(
@@ -466,9 +494,9 @@ async fn run_socket(
                 }))),
             )
             .await;
-            (code, String::new())
+            (code, String::new(), false)
         }
-        ReadEnd::Lost => (1006, String::new()),
+        ReadEnd::Lost => (1006, String::new(), false),
     };
     if let Ok(mut info) = close_info.lock() {
         *info = close;

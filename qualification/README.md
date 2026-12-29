@@ -582,3 +582,77 @@ discard unsent bytes but cannot pad the payload or send a second status.
 The Linux results do not establish the new candidate's macOS or Windows
 coverage. No public deployment, response trailers, TLS/H2/H3, RSGI
 WebSocket or WSGI/RSGI full-duplex claim.
+
+## RSGI 1.6 WebSocket qualification — 2026-12-29
+
+Base: merged main `a3416c5b4c022a148f6c75d0f4f567238a9bd1a9` (tree
+`c02a70339d52fc7d32e5b9f00c84c4e697de7187`). Stable reference Granian 2.8.10,
+[RSGI 1.6 specification at its exact tag](https://github.com/emmett-framework/granian/blob/1dea08ec6331c17fbbc6ef6c4a4b92847878fc98/docs/spec/RSGI.md).
+The same pinned EggServe 0.5.3 listener/service/tunnel contract and native
+bounded tungstenite transport are reused; no upstream, dependency or lock
+change. WebSocket routing and ASGI-only HTTP full-duplex are separate flags;
+WSGI remains HTTP-only and RSGI retains HTTP upload abandonment.
+
+The independent installed Granian server and the exact EggDrop wheel ran the
+same RSGI callable against real HTTP/1.1 WebSocket clients. The differential
+matched scope (`proto=ws`, HTTP scheme/method, decoded path, raw query,
+duplicate string headers, HTTP version), HTTP 401 and implicit 403 empty
+denials, handshake key and absent subprotocol selection, fragmentation,
+ping/pong, exact text and binary messages, and empty WebSocket close frame.
+After acceptance `close(status)` does not interpret the HTTP status as a
+WebSocket close code. A stock Granian probe also produced kind 0 and
+`data=None` on actual peer Close, then raised ProtocolClosed on another read.
+
+Ten new tests include ordered data-before-Close, cancelled receive preserving
+one demand, same-direction overlap rejection, shared HTTP/WS admission
+through cancellation-resistant cleanup, peer loss and shutdown, invalid
+handshake/frame/UTF-8 and oversized-message refusal, sanitized before/after
+accept failure, synchronous close before app cleanup, receive while the
+native write path is demonstrably backpressured, HTTP early streamed refusal
+without 100 Continue, actual worker CPU concurrency and a runnable example.
+One native read delivery is acknowledged on the scheduling side before
+reading the next frame; no blocking worker waits for application I/O. Existing
+ASGI wire semantics and error frames are preserved. Native callbacks only
+enqueue on the owning loop; accepted send does not establish peer receipt.
+
+Qualification included two timing-only failures in the pre-existing HTTP
+slow-reader fixtures: first full free-threaded suite 131/132 (WSGI fixed
+samples 47 then 66), preconnect 8192-byte receive window alone still allowed
+26 then 51 while filling kernel buffers, and a later full ordinary suite
+131/132 (RSGI fixed samples 46 then 53). The corrected shared test fixture
+sets the small receive window before connection and requires a continuous
+750ms measured monotonic no-progress interval within 5s, while the producer
+is alive and below its 32 MiB total. It also checks 503 at admission and real
+abort/cleanup/recovery. Shared worker counters are synchronized. No WSGI/HTTP
+production mitigation or dropped assertion. The three adapter-specific
+fixture tests passed three serial repetitions on each interpreter (18 test
+executions), and the RSGI WebSocket concurrent-read test applies the same
+stall proof while the client sends another frame.
+
+Fresh exact installed Linux x86_64 debug wheels, verified Rust 1.89.0
+components (official manifest/package SHA-256), maturin 1.14.1, CPython
+3.12.16 and 3.14.11t: **132/132 on each interpreter** (final complete suites,
+34.415s and 37.696s respectively). All seven Python package files in both
+wheels match source bytes. Free-threaded runtime verified GIL disabled
+before/after extension and pinned framework imports and within real
+requests, including Granian. RSGI WebSocket CPU/wall witness:
+ordinary 0.500/0.496s = 1.008; free-threaded 0.500/0.266s = 1.881
+(two distinct workers, genuine overlapping CPU work, not throughput).
+Retained free-threaded witnesses RSGI HTTP 1.931, ASGI HTTP 1.948, ASGI
+WebSocket 1.916, WSGI 1.998, Django 1.909. Formatting, locked build,
+license expression, source comment and diff checks passed.
+
+SHA-256 (not published):
+
+```
+ordinary wheel 4731b87d88b1153ff3bf83bbe7953117836a99c101abbddc520ce861b4892e06
+free-threaded wheel cb73235b8a3f4f1e22c1260ef6968a95e1854426f7ebe25db9c4f71dba348586
+Cargo.lock 17edb400164cd380472403f786d7f1011f93b408695fbe0a4bcbff096bc0bc3e
+```
+
+No claim of cross-platform native test results for this new candidate until
+its ordinary CI completes. The RSGI stable accept method cannot negotiate
+subprotocols or custom response headers, and its transport does not expose
+extension negotiation or custom close codes. HTTP/2, HTTP/3, TLS, public
+bind, multiprocess supervision, complete protocol conformance and
+production/load qualification remain open. Loopback-only; no publication.

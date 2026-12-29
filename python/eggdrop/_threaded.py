@@ -137,6 +137,7 @@ class ThreadedServer:
     """
 
     _websockets = True
+    _http_duplex = True
 
     def __init__(self, app, *, workers=2, app_factory=False, host="127.0.0.1",
                  port=8000, max_tasks=16, lifespan="auto", lifespan_timeout=10.0):
@@ -208,7 +209,7 @@ class ThreadedServer:
                 if self._failed:
                     raise RuntimeError("worker lifespan exited during startup")
             self._server = _native.start_native(
-                self._submit, self.host, self.port, self.max_tasks, self._websockets
+                self._submit, self.host, self.port, self.max_tasks, self._websockets, self._http_duplex
             )
             with self._lock:
                 if self._failed:

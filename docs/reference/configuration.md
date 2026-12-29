@@ -21,7 +21,7 @@ uses the same global admission bounds as ThreadedServer. Each worker owns its as
 loop. `lifecycle_timeout` sets a startup-wait budget; synchronous lifecycle hooks
 are cooperative, not force-stoppable. See [RSGI](../guides/rsgi.md).
 
-The runtime currently sets a fixed 64 connection cap, 10-second handler and response-write timeouts, 3-second native graceful shutdown timeout and bounded body/header buffers. ASGI upgraded connections share the same global app admission limit and have a 1 MiB WebSocket frame/message limit. These are internal limits, not exposed constructor tuning options.
+The runtime currently sets a fixed 64 connection cap, 10-second handler and response-write timeouts, 3-second native graceful shutdown timeout and bounded body/header buffers. ASGI and RSGI upgraded connections share the same global app admission limit and have a 1 MiB WebSocket frame/message limit. These are internal limits, not exposed constructor tuning options.
 
 ## Lifecycle
 

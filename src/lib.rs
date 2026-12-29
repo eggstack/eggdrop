@@ -129,11 +129,20 @@ fn deliver_read(
     kind: &'static str,
     bytes: Bytes,
 ) {
+    let _ = deliver_read_task(runtime, callback, kind, bytes);
+}
+
+fn deliver_read_task(
+    runtime: &tokio::runtime::Handle,
+    callback: Py<PyAny>,
+    kind: &'static str,
+    bytes: Bytes,
+) -> tokio::task::JoinHandle<()> {
     runtime.spawn_blocking(move || {
         Python::attach(|py| {
             let _ = callback.call1(py, (kind, PyBytes::new(py, &bytes)));
         });
-    });
+    })
 }
 
 fn request_read_error(error: RequestBodyError) -> ServiceError {
@@ -617,6 +626,7 @@ struct Bridge {
     dispatcher: Arc<Py<PyAny>>,
     permits: Arc<Semaphore>,
     websockets: bool,
+    http_duplex: bool,
 }
 
 fn response_from_app(
@@ -776,7 +786,7 @@ impl Service for Bridge {
                 .map_err(|_| ServiceError::internal("application failed"))?;
             // ASGI streaming can delegate the body past service return. WSGI/RSGI
             // and buffered responses retain the immediate abandonment contract.
-            if self.websockets && reading {
+            if self.http_duplex && reading {
                 if let AppBody::Streaming(stream, _) = &response.body {
                     let state = Arc::clone(&stream.state);
                     let disconnect = Arc::clone(&guard.signal);
@@ -849,7 +859,7 @@ impl Drop for NativeServer {
 }
 
 #[pyfunction]
-#[pyo3(signature = (dispatcher, host, port, max_tasks, websockets=true))]
+#[pyo3(signature = (dispatcher, host, port, max_tasks, websockets=true, http_duplex=None))]
 fn start_native(
     py: Python<'_>,
     dispatcher: Py<PyAny>,
@@ -857,6 +867,7 @@ fn start_native(
     port: u16,
     max_tasks: usize,
     websockets: bool,
+    http_duplex: Option<bool>,
 ) -> PyResult<NativeServer> {
     let ip = host
         .parse::<std::net::IpAddr>()
@@ -898,6 +909,7 @@ fn start_native(
                             dispatcher: Arc::new(dispatcher),
                             permits: Arc::new(Semaphore::new(max_tasks)),
                             websockets,
+                            http_duplex: http_duplex.unwrap_or(websockets),
                         })
                         .await
                         .map_err(|e| e.to_string())?;

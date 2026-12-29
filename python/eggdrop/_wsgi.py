@@ -278,6 +278,7 @@ class WSGIServer(Server):
     isolation for force-stop; shutdown reports the inherited bounded error.
     """
     _websockets = False
+    _http_duplex = False
     _defer_abandoned_receive = False
 
     def __init__(self, app, *, host="127.0.0.1", port=8000, workers=8):
