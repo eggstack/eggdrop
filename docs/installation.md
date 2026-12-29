@@ -35,13 +35,13 @@ Use [ThreadedServer](guides/asgi.md#multiple-serving-loops), [WSGIServer](guides
 
 ## Framework examples
 
-From the repository, install the pinned example/test dependencies:
+From the repository, install the pinned example/test dependencies using Python 3.12 or newer:
 
 ```sh
 python -m pip install -r requirements-framework.txt
 python examples/fastapi_app.py
 ```
 
-The package itself has no FastAPI or Flask runtime dependency. For a minimal example without external frameworks, run `python examples/hello.py`.
+The package itself has no FastAPI, Flask, Django or Granian runtime dependency. For a minimal example without external frameworks, run `python examples/hello.py`.
 
 [Back to README](../README.md)

@@ -452,3 +452,26 @@ b82c58980c33efb4aaa5e121f5cf5c024e024aa2c4c08accea97b623b630eebb  Cargo.lock
 HTTP/1.1 loopback only; no WebSocket, full-duplex request/response,
 RSGI 2.0, TLS/H2/H3, public deployment or publication. File paths must
 be application-controlled; no automatic static-root confinement.
+
+## WSGI framework and reference-server qualification (2026-12-29)
+
+No EggDrop executable or Rust dependency changes from the RSGI HTTP
+candidate. Pinned Django 6.1.4, asgiref 3.14.0 and sqlparse 0.6.1
+(and Windows tzdata 2026.6) are example/test-only dependencies. The
+same installed wheels recorded above passed **100/100 tests** on both
+Linux CPython 3.12.16 and 3.14.11t. Four additional tests cover the
+actual Django WSGI application (known-length 204800-byte binary POST,
+streaming and duplicate Set-Cookie headers, first chunk before
+application completion and iterator close), two concurrent Django
+CPU-bound views on distinct worker threads, and the same portable
+WSGI app on the stdlib wsgiref server and EggDrop (metadata, byte
+upload, duplicate cookies, and write/iterator ordering).
+
+All application-framework imports and requests preserved the disabled
+GIL on the free-threaded interpreter. CPU/wall witnesses (ordinary,
+free-threaded): Django WSGI 0.966/1.996, plain WSGI 0.997/1.997,
+RSGI 1.009/1.994, ASGI 1.009/1.997. Not throughput benchmarks.
+The Django example uses known-length rather than chunked uploads
+because Django's WSGI request wrapper uses Content-Length.
+Native platform results pending. This is not a claim of exhaustive
+WSGI conformance or production Django deployment readiness.

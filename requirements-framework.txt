@@ -16,3 +16,7 @@ itsdangerous==2.2.0
 jinja2==3.1.6
 markupsafe==3.0.4
 granian==2.8.10
+django==6.1.4
+asgiref==3.14.0
+sqlparse==0.6.1
+tzdata==2026.6; sys_platform == "win32"
