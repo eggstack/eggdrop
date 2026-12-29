@@ -8,7 +8,7 @@ import unittest
 
 from eggdrop import Limits, RSGIServer, Server, ThreadedServer, WSGIServer, _native
 from eggdrop.rsgi import ProtocolError
-from test_streaming import GET, assert_stalled, small_receive_window
+from test_streaming import GET, assert_pending_write_stalled, assert_stalled, small_receive_window
 from test_websocket import HANDSHAKE, connect, frame, read_frame
 from test_wire import request
 
@@ -304,40 +304,48 @@ class LimitWire(unittest.IsolatedAsyncioTestCase):
         limits = Limits(response_write_timeout=2.0)
         started, finished = threading.Event(), threading.Event()
         lock = threading.Lock()
-        count = 0
+        completed, pending = 0, None
         total = 128
         payload = b"x" * (512 * 1024)
 
         def sample():
             with lock:
-                return count
+                return completed, pending
+
+        async def produce(send):
+            nonlocal completed, pending
+            try:
+                for attempt in range(1, total + 1):
+                    try:
+                        async with asyncio.TaskGroup() as group:
+                            write = group.create_task(send())
+                            await asyncio.sleep(0)
+                            if not write.done():
+                                with lock:
+                                    pending = attempt
+                                started.set()
+                            await write
+                    except BaseException:
+                        with lock:
+                            pending = None
+                        raise
+                    else:
+                        with lock:
+                            completed += 1
+                            pending = None
+            finally:
+                finished.set()
 
         async def asgi(scope, receive, send):
-            nonlocal count
             await receive()
             await send({"type": "websocket.accept"})
             await receive()
-            try:
-                started.set()
-                for _ in range(total):
-                    await send({"type": "websocket.send", "bytes": payload})
-                    with lock:
-                        count += 1
-            finally:
-                finished.set()
+            await produce(lambda: send({"type": "websocket.send", "bytes": payload}))
 
         async def rsgi(scope, protocol):
-            nonlocal count
             tx = await protocol.accept()
             await tx.receive()
-            try:
-                started.set()
-                for _ in range(total):
-                    await tx.send_bytes(payload)
-                    with lock:
-                        count += 1
-            finally:
-                finished.set()
+            await produce(lambda: tx.send_bytes(payload))
 
         for server in (Server(asgi, lifespan="off", limits=limits, port=0),
                        RSGIServer(rsgi, limits=limits, port=0)):
@@ -345,7 +353,7 @@ class LimitWire(unittest.IsolatedAsyncioTestCase):
                 started.clear()
                 finished.clear()
                 with lock:
-                    count = 0
+                    completed, pending = 0, None
                 async with server:
                     r, w = await small_receive_window(server.address)
                     try:
@@ -355,9 +363,12 @@ class LimitWire(unittest.IsolatedAsyncioTestCase):
                         w.write(frame(1, b"go"))
                         await w.drain()
                         self.assertTrue(await asyncio.to_thread(started.wait, 3))
-                        await assert_stalled(self, sample, total, finished.is_set)
+                        stalled = await assert_pending_write_stalled(self, sample, total, finished.is_set)
+                        self.assertEqual(stalled[1], stalled[0] + 1)
                         self.assertTrue(await asyncio.to_thread(finished.wait, 5))
-                        self.assertLess(sample(), total)
+                        count, active = sample()
+                        self.assertLess(count, total)
+                        self.assertIsNone(active)
                     finally:
                         w.close()
                         await w.wait_closed()

@@ -15,7 +15,7 @@ from importlib.metadata import version
 from eggdrop import RSGIServer
 from eggdrop.rsgi import ProtocolClosed, ProtocolError, WebsocketMessageType
 from test_rsgi import reference_server
-from test_streaming import assert_stalled, small_receive_window
+from test_streaming import assert_pending_write_stalled, small_receive_window
 from test_websocket import HANDSHAKE, KEY, connect, frame, read_frame
 from test_wire import request
 
@@ -370,19 +370,41 @@ class RSGIWebSocketTests(unittest.IsolatedAsyncioTestCase):
     async def test_receive_progress_during_backpressured_write(self):
         control = asyncio.get_running_loop()
         ready, peer_message, stopped = asyncio.Event(), asyncio.Event(), asyncio.Event()
-        counter = []
+        completed, pending = 0, None
         counter_lock = threading.Lock()
         payload = b"x" * (1024 * 1024)
 
+        def sample():
+            with counter_lock:
+                return completed, pending
+
         async def app(scope, protocol):
+            if scope.proto == "http":
+                protocol.response_bytes(200, [], b"recovered")
+                return
             tx = await protocol.accept()
 
             async def produce():
-                for _ in range(32):
-                    await tx.send_bytes(payload)
-                    with counter_lock:
-                        counter.append(1)
-                    control.call_soon_threadsafe(ready.set)
+                nonlocal completed, pending
+                for attempt in range(1, 33):
+                    try:
+                        async with asyncio.TaskGroup() as group:
+                            write = group.create_task(tx.send_bytes(payload))
+                            # Let the send enter its native completion wait.
+                            await asyncio.sleep(0)
+                            if not write.done():
+                                with counter_lock:
+                                    pending = attempt
+                                control.call_soon_threadsafe(ready.set)
+                            await write
+                    except BaseException:
+                        with counter_lock:
+                            pending = None
+                        raise
+                    else:
+                        with counter_lock:
+                            completed += 1
+                            pending = None
 
             async def consume():
                 msg = await tx.receive()
@@ -397,7 +419,7 @@ class RSGIWebSocketTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 control.call_soon_threadsafe(stopped.set)
 
-        async with RSGIServer(app, port=0) as server:
+        async with RSGIServer(app, port=0, max_tasks=1) as server:
             r, w = await small_receive_window(server.address)
             try:
                 w.write(HANDSHAKE)
@@ -406,19 +428,29 @@ class RSGIWebSocketTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn(b"101", head)
                 w.transport.pause_reading()
                 await asyncio.wait_for(ready.wait(), 3)
-                def sample():
-                    with counter_lock:
-                        return len(counter)
-                await assert_stalled(self, sample, 32, stopped.is_set)
-                stalled = sample()
+                stalled = await assert_pending_write_stalled(self, sample, 32, stopped.is_set)
+                self.assertEqual(stalled[1], stalled[0] + 1)
                 w.write(frame(1, b"while-writing"))
                 await w.drain()
                 await asyncio.wait_for(peer_message.wait(), 3)
+                self.assertEqual(sample(), stalled)
+                self.assertFalse(stopped.is_set())
+                wire = await request(server.address, GET)
+                self.assertEqual(int(wire.split(b" ", 2)[1]), 503)
                 self.assertEqual(sample(), stalled)
             finally:
                 w.transport.abort()
                 await w.wait_closed()
             await asyncio.wait_for(stopped.wait(), 5)
+            async with asyncio.timeout(5):
+                while True:
+                    wire = await request(server.address, GET)
+                    status = int(wire.split(b" ", 2)[1])
+                    if status == 200:
+                        self.assertTrue(wire.endswith(b"recovered"))
+                        break
+                    self.assertEqual(status, 503)
+                    await asyncio.sleep(0.02)
 
     async def test_two_worker_cpu_overlap_and_runnable_example(self):
         barrier = threading.Barrier(2, timeout=5)

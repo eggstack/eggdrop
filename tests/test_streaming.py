@@ -55,6 +55,28 @@ async def assert_stalled(test, sample, total, finished):
     test.assertFalse(finished())
 
 
+async def assert_pending_write_stalled(test, sample, total, finished):
+    # A small receive window may stall the first complete message.
+    loop = asyncio.get_running_loop()
+    plateau = None
+    unchanged_since = loop.time()
+    async with asyncio.timeout(5):
+        while True:
+            current = sample()
+            completed, pending = current
+            test.assertLess(completed, total)
+            test.assertFalse(finished())
+            if pending != completed + 1:
+                plateau = None
+            elif current != plateau:
+                plateau = current
+                unchanged_since = loop.time()
+            elif loop.time() - unchanged_since >= 0.75:
+                test.assertEqual(sample(), plateau)
+                return plateau
+            await asyncio.sleep(0.05)
+
+
 class StreamTest(unittest.IsolatedAsyncioTestCase):
     async def test_first_chunk_arrives_before_app_return_and_large_body(self):
         release = asyncio.Event()
