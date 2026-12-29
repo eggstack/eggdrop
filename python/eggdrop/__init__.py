@@ -1,0 +1,315 @@
+"""Experimental ASGI server with bounded body streaming over EggServe's direct H1 runtime."""
+import asyncio
+import contextlib
+from urllib.parse import unquote_to_bytes
+
+from . import _native
+from ._lifespan import Lifespan, validate_timeout
+
+_MAX_BUFFER = 1024 * 1024
+_STREAM_CHUNK = 64 * 1024
+_MAX_HEADERS = 100
+_MAX_HEADER_BYTES = 32 * 1024
+
+
+class Server:
+    """One asyncio loop; local development/proof only. Explicit shutdown required."""
+
+    def __init__(self, app, *, host="127.0.0.1", port=8000, max_tasks=16,
+                 lifespan="auto", lifespan_timeout=10.0):
+        if not callable(app):
+            raise TypeError("app must be callable")
+        if lifespan not in ("auto", "on", "off"):
+            raise ValueError("lifespan must be auto, on or off")
+        self.lifespan = lifespan
+        self.lifespan_timeout = validate_timeout(lifespan_timeout)
+        self.app = app
+        self.host = host
+        self.port = port
+        self.max_tasks = max_tasks
+        self._loop = None
+        self._server = None
+        self._tasks = set()
+        self._closing = False
+        self._lifespan = None
+        self._shutdown_task = None
+        self._starting = False
+
+    @property
+    def address(self):
+        if self._server is None:
+            raise RuntimeError("server not started")
+        return self._server.address
+
+    async def start(self):
+        if self._loop is not None:
+            raise RuntimeError("server cannot be started twice")
+        self._loop = asyncio.get_running_loop()
+        self._starting = True
+        try:
+            await self._start_lifespan()
+            # Bind only after successful lifespan startup. start_native
+            # detaches while waiting for bind; calling directly here avoids
+            # an orphaned native startup on asyncio cancellation.
+            self._server = _native.start_native(self._submit, self.host, self.port, self.max_tasks)
+        except BaseException:
+            if self._lifespan is not None:
+                lifecycle, self._lifespan = self._lifespan, None
+                with contextlib.suppress(Exception):
+                    await lifecycle.stop()
+            raise
+        finally:
+            self._starting = False
+        if self._lifespan is not None:
+            self._lifespan.task.add_done_callback(self._lifespan_exited)
+        return self
+
+    async def _start_lifespan(self):
+        if self.lifespan != "off":
+            lifecycle = Lifespan(self.app, self.lifespan, self.lifespan_timeout)
+            if await lifecycle.start():
+                self._lifespan = lifecycle
+
+    def _lifespan_exited(self, _task):
+        # A lifespan task dying during service is not normal shutdown.
+        # Stop admitting requests and drain native connections.
+        if not self._closing:
+            self._closing = True
+            self._shutdown_task = self._loop.create_task(self._shutdown())
+            self._shutdown_task.add_done_callback(Lifespan._observe)
+
+    def _submit(self, raw_scope, responder):
+        """Called on the short-lived scheduling side of the Rust boundary."""
+        self._loop.call_soon_threadsafe(self._schedule, raw_scope, responder)
+
+    def _schedule(self, raw_scope, responder):
+        if self._closing or responder.closed:
+            return
+        disconnected = asyncio.Event()
+        receive_done = asyncio.Event()
+        loop = self._loop
+
+        def mark_disconnected():
+            disconnected.set()
+            receive_done.set()
+        # Native registration is race-safe even when cancellation happened
+        # before this callback reached the app loop.
+        if not responder.register_disconnect(
+            lambda: loop.call_soon_threadsafe(mark_disconnected)
+        ) or responder.closed:
+            return
+        task = self._loop.create_task(self._run(raw_scope, responder, disconnected, receive_done))
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        return task
+
+    async def _run(self, raw_scope, responder, disconnected, receive_done):
+        if responder.closed:
+            responder.release_app()
+            return
+        scope = dict(raw_scope)
+        if self._lifespan is not None:
+            scope["state"] = self._lifespan.state.copy()
+        # EggServe path bytes are accepted post-parser origin-form bytes.
+        # Omit optional raw_path at forms where it cannot be asserted.
+        raw_path = scope.pop("raw_path")
+        scope.update({
+            "type": "http",
+            "asgi": {"version": "3.0", "spec_version": "2.3"},
+            "path": unquote_to_bytes(raw_path).decode("utf-8", "replace"),
+            "root_path": "",
+        })
+        if raw_path.startswith(b"/"):
+            scope["raw_path"] = raw_path
+        # One demand at a time; an interrupted caller leaves its pending
+        # chunk for the next receive rather than dropping bytes.
+        request_delivered = False
+        pending_read = None
+        receive_lock = asyncio.Lock()
+        started = False
+        ended = False
+        status = None
+        headers = None
+        data = bytearray()
+        streaming = False
+        send_lock = asyncio.Lock()
+
+        async def receive():
+            nonlocal request_delivered, pending_read
+            async with receive_lock:
+                if ended or responder.closed or receive_done.is_set():
+                    return {"type": "http.disconnect"}
+                if request_delivered:
+                    await receive_done.wait()
+                    return {"type": "http.disconnect"}
+                if pending_read is None:
+                    future = self._loop.create_future()
+
+                    def settle(kind, data):
+                        if not future.done():
+                            future.set_result((kind, data))
+
+                    def notify(kind, data):
+                        self._loop.call_soon_threadsafe(settle, kind, data)
+
+                    if not responder.request_read(notify):
+                        return {"type": "http.disconnect"}
+                    pending_read = future
+                # asyncio.wait does not cancel the pending native read when a
+                # framework cancels its receive coroutine (e.g. disconnect
+                # polling); preserve its result for the next receive.
+                stop = asyncio.create_task(receive_done.wait())
+                try:
+                    await asyncio.wait({pending_read, stop}, return_when=asyncio.FIRST_COMPLETED)
+                    if receive_done.is_set() or responder.closed:
+                        return {"type": "http.disconnect"}
+                    kind, chunk = pending_read.result()
+                    pending_read = None
+                    if kind == "disconnect":
+                        return {"type": "http.disconnect"}
+                    request_delivered = kind == "eof"
+                    return {"type": "http.request", "body": chunk, "more_body": not request_delivered}
+                finally:
+                    stop.cancel()
+
+        async def send(event):
+            async with send_lock:
+                await send_serial(event)
+
+        async def send_serial(event):
+            nonlocal started, ended, status, headers, streaming
+            if responder.closed:
+                raise OSError("request no longer active")
+            kind = event["type"]
+            if kind == "http.response.start" and not started:
+                status = event["status"]
+                if not isinstance(status, int) or not 200 <= status <= 599:
+                    raise ValueError("unsupported response status")
+                if event.get("trailers", False):
+                    raise ValueError("trailers not implemented in prototype")
+                headers = []
+                total = 0
+                for name, value in event.get("headers", []):
+                    if not isinstance(name, bytes) or not isinstance(value, bytes):
+                        raise TypeError("headers must be byte pairs")
+                    total += len(name) + len(value)
+                    if len(headers) >= _MAX_HEADERS or total > _MAX_HEADER_BYTES:
+                        raise ValueError("response headers exceed limit")
+                    headers.append((name, value))
+                started = True
+            elif kind == "http.response.body" and started and not ended:
+                chunk = event.get("body", b"")
+                if not isinstance(chunk, bytes):
+                    raise TypeError("body must be bytes")
+                more = bool(event.get("more_body", False))
+                # Preserve the small buffered path (including HEAD and
+                # body-forbidden status) and commit multi-event streams on
+                # the first body event. EggServe owns all wire framing.
+                if not streaming and more and scope["method"] != "HEAD" and status not in (204, 205, 304):
+                    responder.start_stream(status, headers)
+                    streaming = True
+                if streaming:
+                    for offset in range(0, len(chunk), _STREAM_CHUNK):
+                        piece = chunk[offset:offset + _STREAM_CHUNK]
+                        while True:
+                            ready = asyncio.Event()
+                            if responder.closed:
+                                raise OSError("request no longer active")
+                            if responder.try_chunk(piece, lambda event=ready: self._loop.call_soon_threadsafe(event.set)):
+                                break
+                            await ready.wait()
+                else:
+                    if len(data) + len(chunk) > _MAX_BUFFER:
+                        raise ValueError("response body exceeds limit")
+                    data.extend(chunk)
+                if not more:
+                    if streaming:
+                        responder.finish_stream()
+                    else:
+                        responder.complete(status, headers, bytes(data))
+                    # A final body completes HTTP independently of work the
+                    # application performs afterwards (e.g. BackgroundTask).
+                    ended = True
+                    receive_done.set()
+            else:
+                raise RuntimeError("unsupported or out-of-order ASGI event")
+
+        async def invoke():
+            await self.app(scope, receive, send)
+
+        app_task = asyncio.create_task(invoke())
+        disconnect = asyncio.create_task(disconnected.wait())
+        try:
+            done, _ = await asyncio.wait(
+                {app_task, disconnect}, return_when=asyncio.FIRST_COMPLETED
+            )
+            if app_task not in done:
+                return
+            await app_task
+            if not started or not ended:
+                raise RuntimeError("application returned without a complete response")
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            # No application exception or request data is reflected to clients.
+            if not ended:
+                with contextlib.suppress(RuntimeError):
+                    responder.fail()
+        finally:
+            for task in (app_task, disconnect):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(app_task, disconnect, return_exceptions=True)
+            if pending_read is not None and not pending_read.done():
+                pending_read.cancel()
+            responder.release_app()
+
+    async def shutdown(self):
+        if self._loop is None:
+            return
+        if asyncio.get_running_loop() is not self._loop:
+            raise RuntimeError("shutdown must use the startup loop")
+        if self._starting:
+            raise RuntimeError("startup in progress; cancel start first")
+        # Concurrent or canceled callers share one shielded shutdown task.
+        # A retry is possible if uncooperative HTTP tasks deferred cleanup.
+        if self._shutdown_task is None or (
+            self._shutdown_task.done() and (
+                self._lifespan is not None or any(not task.done() for task in self._tasks)
+            )
+        ):
+            self._closing = True
+            self._shutdown_task = self._loop.create_task(self._shutdown())
+            self._shutdown_task.add_done_callback(Lifespan._observe)
+        await asyncio.shield(self._shutdown_task)
+
+    async def _shutdown(self):
+        # Stop accepting and drain native connections before lifespan shutdown.
+        # HTTP tasks still own app state through their post-response cleanup.
+        try:
+            if self._server is not None:
+                await asyncio.to_thread(self._server.shutdown)
+        finally:
+            self._server = None
+            tasks = list(self._tasks)
+            for task in tasks:
+                if not task.cancelling():
+                    task.cancel()
+            if tasks:
+                _, pending = await asyncio.wait(tasks, timeout=3)
+                if pending:
+                    # Never perform normal lifespan shutdown while an HTTP
+                    # task still uses its state. A caller may retry later.
+                    raise RuntimeError("HTTP application tasks did not drain")
+            if self._lifespan is not None:
+                lifecycle, self._lifespan = self._lifespan, None
+                await lifecycle.stop()
+
+    async def __aenter__(self):
+        return await self.start()
+
+    async def __aexit__(self, exc_type, exc, tb):
+        await self.shutdown()
+
+
+from ._threaded import ThreadedServer

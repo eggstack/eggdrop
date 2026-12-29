@@ -1,0 +1,338 @@
+# Historical qualification: EggApp → EggDrop
+
+The following pre-rename results refer to the exact former EggApp source and artifact names, not the renamed distribution. EggDrop is now the official name. Fresh qualification follows the historical records.
+
+# M0 qualification — 2026-12-27
+
+Local Linux x86-64 installed artifact proof; Rust 1.89.0 (official channel
+manifest SHA-256 checked), maturin 1.14.1, registry-only EggServe direct
+server 0.5.3 and primitives 0.2.5, locked cargo graph.
+
+- CPython 3.12.16: built and installed cp311-abi3 debug wheel. 8/8 real
+  loopback tests passed, including FastAPI 0.141.1 + Starlette 1.6.0 JSON
+  route (200) and invalid parameter (422).
+- CPython 3.14.11t: built and installed cp314-cp314t debug wheel from the
+  same Rust/Python source and lock. Verified Py_GIL_DISABLED and GIL
+  disabled before and after importing eggapp, and after actual FastAPI /
+  Pydantic imports and requests. 8/8 real loopback tests passed.
+- Both suites exercised byte metadata/duplicate response cookies,
+  percent-decoded path, raw query, terminal empty-body event, invalid event
+  order, sanitized error, request body ceiling, application saturation
+  and recovery, actual peer disconnect followed by recovery.
+- Rust fmt and check passed. No publish/tag; wheel type local
+  manylinux_2_34_x86_64 (not the planned cross-platform release matrix).
+  CI workflow not run remotely; macOS and Windows not yet qualified.
+- Not a full ASGI specification implementation; buffered H1 requests and
+  responses only, no lifespan, streaming, WebSockets or multi-loop proof.
+  Those are next milestones.
+
+Local wheel SHA-256s (recorded from built files, not published):
+a25d9b617aa281645c944bfac9b1125a89e8bb3a0528afb50bcba749e9f5f3df  dist/eggapp-0.1.0-cp311-abi3-manylinux_2_34_x86_64.whl
+280a48220f43ade530c32db7863a5d5fb7f817deb8072c7f3510ae8f9f872d2c  dist-ft/eggapp-0.1.0-cp314-cp314t-manylinux_2_34_x86_64.whl
+f23b48a105cf2863e43a12f50653f716b30157b8b69791aab5649f305b99ab74  Cargo.lock
+
+# M1a qualification — 2026-12-27
+
+Restored and verified the immutable M0 source archive
+`32911434dcb70a7d0780d40233d0ad5d855e5c8da3d5f0cd42a51efe2b1788fc`.
+Registry dependencies and Cargo.lock unchanged. Rust 1.89.0, maturin
+1.14.1; fresh installed Linux x86-64 debug wheels, CPython 3.12.16 and
+CPython 3.14.11t. Both suites passed **10/10** with actual sockets and
+the same installed FastAPI/Pydantic framework versions as M0.
+Rust formatting and locked check passed. Free-threaded interpreter
+verified GIL disabled before and after extension import, and after
+framework import and requests.
+
+New wire witnesses:
+- Peer disconnect wakes an ASGI receive with `http.disconnect` while
+  `asyncio.sleep` is forbidden. Cancellation-resistant asynchronous
+  cleanup retains the app permit: another request gets 503, and after
+  cleanup and owner task completion another request gets 200.
+- A real transport handler deadline expires before Python registers the
+  disconnect callback. Registration afterwards returns false (already
+  cancelled), and duplicate registration is rejected. No app ran.
+
+One at-most-once native signal per cancelled request; no periodic
+Python polling and no blocking worker waiting on a coroutine. Callback
+scheduling and cooperative cancellation still depend on the interpreter
+and application loop being alive and responsive. This remains a
+buffered, single-loop H1 subset, not production qualification. macOS and
+Windows CI remain unrun; streaming, lifespan and multi-loop remain open.
+
+M1a local wheel and lock SHA-256s (not published):
+4d856943218b00779e25d29ef4b74689ea6400b4790f668ca85d1e9d49a2f3f7  dist/eggapp-0.1.0-cp311-abi3-manylinux_2_34_x86_64.whl
+5634b09791d74e9a1f136f41aed25e73bb8539cf6936e3ee84d4e9b0df449ed7  dist-ft/eggapp-0.1.0-cp314-cp314t-manylinux_2_34_x86_64.whl
+f23b48a105cf2863e43a12f50653f716b30157b8b69791aab5649f305b99ab74  Cargo.lock
+
+# M1b qualification — 2026-12-27
+
+Restored immutable M1a source archive SHA-256
+`d456e0d1d741a97d65777cdfd60a425a6c5616afc52e57ea4a511c370d3361ab`.
+Same EggServe releases and Rust 1.89.0; bytes 1.12.2 and futures-core
+0.3.34 are now direct dependencies at their existing locked versions (no
+registry package/graph version changes). Rust fmt and locked check passed.
+Built and installed fresh Linux x86-64 debug wheels with maturin 1.14.1,
+CPython 3.12.16 and 3.14.11t; **17/17 tests passed in each interpreter**.
+GIL disabled before and after extension import, and after actual framework
+imports and requests in 3.14t.
+
+New real-wire evidence:
+- First chunk arrives before application completion; subsequent >2 MiB
+  body received exactly in chunked framing; terminal chunk observed.
+- Starlette StreamingResponse sends its first yield while generator waits,
+  then second yield and normal terminal chunk.
+- Known-length response preserves six declared bytes; premature producer
+  EOF cannot fabricate full-length body or send a second response.
+- Producer exception after first chunk closes connection without terminal
+  chunk, second status or reflected exception; exception before first
+  body event yields sanitized 500 instead.
+- A paused real reader stalls the 32 MiB producer before full production,
+  while the Python loop remains runnable. Aborting the socket triggers
+  cleanup, another request is rejected with 503 until cancellation-resistant
+  cleanup completes, then a new request receives 200.
+- M1a 10-test suite still passes including admission, header bytes,
+  framework JSON and validation, no polling, and late callback cancellation.
+
+Bounded bridge: four 64 KiB channel slots, with a single writable callback
+armed only when full. The transport may hold another frame and OS buffers;
+this is not a whole-process memory cap. Streaming errors are terminal,
+producer success is marked only on successful ASGI app completion. The
+native disconnect guard moves into the streamed body; dropped streams
+cancel the application rather than detaching it. Single-event replies and
+request bodies remain buffered; no lifespan, background-task semantics,
+trailers, WebSockets, multiple loops or native macOS/Windows proof yet.
+A per-response 10s EggServe no-progress write timeout is configured; no
+long-lived streaming idle/deadline qualification is claimed. No publishing.
+
+M1b local wheel and lock SHA-256s (not published):
+903459fb752cb0c31096c1ec5380731d7e9061f13de8bbf42101a56784d1e5bc  dist/eggapp-0.1.0-cp311-abi3-manylinux_2_34_x86_64.whl
+9c69b7bc4a0d6e0b5c771670be31ccb589ccda0b4e332b7ac84fea046b60d427  dist-ft/eggapp-0.1.0-cp314-cp314t-manylinux_2_34_x86_64.whl
+c47485923a2686b98466741c6f140fffa1c12736c4d99b690ef36eefb477e4c4  Cargo.lock
+
+# M1b+ response completion qualification — 2026-12-28
+
+Restored immutable M1b archive SHA-256
+`16370287817e63cf5ad18fca656bcc51b658e5095259dbd8f15b1cb774953d6e`.
+Rust 1.89.0, same exact lock, EggServe 0.5.3/primitives 0.2.5. No upstream
+or dependency change. Baseline installed CPython 3.12.16 M1b failed all
+three deterministic Starlette BackgroundTask cases: buffered response
+headers blocked pending application return; chunked terminal frame blocked;
+known-length complete body arrived but background did not finish. A later
+wire-completion test also exposed retained admission after a late app
+exception (next request received 503). The corrected installed wheels
+pass 24/24 on both CPython 3.12.16 and 3.14.11t Linux x86-64. GIL remains
+disabled before/after extension and during framework requests on 3.14t.
+Rust fmt and locked check passed.
+
+New exact real-socket witnesses:
+- Starlette Response and StreamingResponse (chunked and explicit known
+  length) complete their HTTP framing on an open connection before a
+  latch-blocked BackgroundTask is released; callback completes exactly
+  once, another request is rejected at capacity with 503 until cleanup,
+  then normal response 200.
+- Pending and later receive calls get http.disconnect after final body
+  independently of the native peer-abort cancellation signal. Application
+  exception after final body does not inject another response; same
+  keepalive connection receives next request's correct 200.
+- Known-length early peer abort before the declared payload is complete
+  still cancels and recovers capacity. Declared-length excess is rejected
+  without sending extra bytes or a second response.
+- A saved ASGI send closure cannot keep the application permit alive
+  beyond task exit; later sends fail. Existing 17 tests, including
+  cancellation-resistant cleanup and truncation after pre-terminal
+  producer failure, remain green.
+
+The final ASGI body accepts completion independently of application exit.
+Native known-length exhaustion means the exact payload was handed to
+the canonical transport, not a receipt acknowledgement from the peer.
+Native accepted-byte accounting detects declared-length mismatch; the
+transport still owns framing. Explicit application permit release after
+awaited coroutine cleanup avoids traceback/captured callback GC delays.
+A separate background-work timeout, verified long-lived streaming idle
+and shutdown behavior, request-body streaming and ASGI lifespan remain
+open. App count is bounded; uncooperative Python cannot be forcibly
+stopped in-process. No macOS/Windows or parallel/free-thread scaling claim,
+no package publish or remote changes.
+
+M1b+ local wheel and lock SHA-256s (not published):
+c27ffa1b574420ddea3b959fa2e4f21a749caaa58e25db8f52dfba11abe8dd5e  dist/eggapp-0.1.0-cp311-abi3-manylinux_2_34_x86_64.whl
+dfe5577ab166bf23df172ffb03f33a6645fbc9f78f71eb0cc74031551c7cb21c  dist-ft/eggapp-0.1.0-cp314-cp314t-manylinux_2_34_x86_64.whl
+c47485923a2686b98466741c6f140fffa1c12736c4d99b690ef36eefb477e4c4  Cargo.lock
+
+# M1c request streaming qualification — 2026-12-28
+
+Restored immutable M1b+ archive SHA-256
+`614e2dae29bb86696cda5dfc87b9dcf509eb41f074860b9ed45c4f6df31490a1`.
+Rust 1.89.0, same pinned registry EggServe 0.5.3 / primitives 0.2.5 and
+unchanged lock. Local fresh Linux x86-64 debug wheels built using maturin
+1.14.1, installed on CPython 3.12.16 and CPython 3.14.11t; **32/32 passed
+in each**. GIL stayed disabled before/after native import, FastAPI and
+Starlette imports, and actual framework requests in free-threaded Python.
+Rust fmt and locked check passed.
+
+Eight new real-socket witnesses:
+- A partial Content-Length upload delivers its first 17 bytes before the
+  client sends the remainder; 192 KiB + 17 bytes are exact, events <=64 KiB,
+  and one terminal empty event follows verified EOF.
+- Expect: 100-continue sent without payload: immediate application 403
+  without polling the body emits no 100 response and closes the connection.
+  Positive control: no 100 before the app requests a body; actual read
+  demand sends 100, then accepts exact uploaded bytes and responds 200.
+- A fully consumed chunked upload delivers exact contents and terminal EOF;
+  the next request on the same keep-alive socket receives 200.
+- A chunked input exceeding 1 MiB returns 413, does not deliver more than
+  limit and does not fabricate terminal success; existing declared-length
+  413-before-dispatch witness retained.
+- Canceling a pending ASGI receive preserves the read for the next receive:
+  no byte loss or additional demand. Incomplete upload peer abort ends
+  app ownership without successful EOF, with capacity recovery.
+- An early 403 interrupts a pending request read even when the client has
+  not sent the declared body; the app gets http.disconnect and the
+  connection closes safely.
+- All 24 prior checks remain green; updated the prior buffered POST
+  assertion to aggregate stream events rather than requiring one event.
+
+The canonical runtime owns framing, decoded cumulative body limit and
+abandoned/failed body connection disposition. Rust reads only on demand;
+one pending message and one canonical frame remainder may be retained,
+with individual Python chunks <=64 KiB. Short PyO3 blocking callbacks
+enqueue owning-loop futures, never wait on network I/O. This is not an
+absolute process memory cap; TCP/socket buffers and app-owned payloads
+are separate. No full-duplex reading after response commitment, no
+trailers exposed to ASGI, no slow-upload soak or independent deadline
+qualification, no lifespan or multi-loop scale claim yet. No Mac/Windows
+native qualification, upstream edits, publication, or remote changes.
+
+M1c exact local wheel and lock SHA-256s (not published):
+65aa0ab84b80dc7421f39c6db7043df8c3ab8ca905136f6674622458088d3cd6  dist/eggapp-0.1.0-cp311-abi3-manylinux_2_34_x86_64.whl
+0703c0f7d6013517fab9a52f1c5eab238e009723481b46a49385ced246deed9c  dist-ft/eggapp-0.1.0-cp314-cp314t-manylinux_2_34_x86_64.whl
+c47485923a2686b98466741c6f140fffa1c12736c4d99b690ef36eefb477e4c4  Cargo.lock
+
+# M2a ASGI lifespan qualification — 2026-12-28
+
+Restored immutable M1c archive SHA-256
+`d53a710b017b679ed654ef6d2e58ce78803710f82443759416da260078e2efa5`.
+Rust 1.89.0, same registry EggServe 0.5.3 / primitives 0.2.5, unchanged
+Cargo.lock and Rust implementation. Fresh local Linux x86-64 debug
+wheels with maturin 1.14.1 installed on CPython 3.12.16 and 3.14.11t.
+**44/44 tests passed in each**; GIL disabled before/after extension and
+framework imports and after actual framework requests on free-threaded
+Python. Rust fmt/check --locked green.
+
+Twelve new tests (with failure-mode subcases):
+- Startup latch blocks actual socket bind, and HTTP readiness is exposed
+  only after startup completion. Lifespan and HTTP handlers share the
+  serving loop; shallow state copies isolate top-level request mutation,
+  while intentionally shared objects remain shared. Shutdown runs once,
+  only after listener closure, with concurrent callers and cancellation
+  of one caller not interrupting the shared shutdown task.
+- Auto legacy fallback on exception with discarded partial state; off
+  bypasses lifespan completely; on rejects missing startup acknowledgement.
+  Explicit startup.failed rejects startup in both active modes and never
+  binds. Startup completion immediately followed by lifespan exit is
+  rejected rather than treated as unsupported.
+- Startup timeout and caller cancellation cancel the cooperative lifespan
+  application without listener creation. Occupied-port native bind
+  failure after successful startup still sends shutdown.
+- Explicit shutdown.failed, timeout, exit without acknowledgement and
+  completion followed by a hung task all fail shutdown explicitly. A
+  running lifespan that exits unexpectedly causes native service drain;
+  later caller observes the lifecycle error.
+- Cancellation-resistant HTTP cleanup prevents normal lifespan shutdown;
+  the caller sees a bounded drain error, then can retry after release.
+- Direct Starlette and FastAPI lifespan context managers yield state
+  visible to actual requests, with exact single startup/shutdown.
+- Invalid mode, non-positive/non-finite timeout and boolean timeout
+  rejected. Existing 32 HTTP tests retained, explicitly using lifespan=off
+  for fixtures that intentionally implement only HTTP; real FastAPI
+  default-auto tests kept enabled.
+
+Scope is still one application event loop, no actual multi-loop or
+parallel-GIL-free execution benchmark. Timeouts/cancellation are cooperative;
+a non-yielding or cancellation-resistant lifespan can still require a
+process supervisor. No public exposure, Mac/Windows proof, WSGI/RSGI,
+WebSockets, H2/H3/TLS, full-duplex request after response start or full
+ASGI conformance claim. Official protocol:
+https://asgi.readthedocs.io/en/latest/specs/lifespan.html
+
+M2a exact local wheel and lock SHA-256s (not published):
+e310148ee416d2bc0d4cc81ea2ea293d6f76f3d04ebd97de04ab69807dd12592  dist/eggapp-0.1.0-cp311-abi3-manylinux_2_34_x86_64.whl
+7f689f8336acc5c70bdf04005fb3c8e2a642f0d3040e4c3c94c611a3ba6b1296  dist-ft/eggapp-0.1.0-cp314-cp314t-manylinux_2_34_x86_64.whl
+c47485923a2686b98466741c6f140fffa1c12736c4d99b690ef36eefb477e4c4  Cargo.lock
+
+# M2b multiple serving-loop qualification — 2026-12-28
+
+Restored immutable M2a source SHA-256
+`c7843b2243a905954d3ec8db07a589914ceb69dbbe29357d735cdc48bc5c7cd5`.
+Same registry crates, unchanged Rust source and Cargo.lock. Final freshly
+built and installed Linux x86-64 debug wheels using Rust 1.89.0 and
+maturin 1.14.1, CPython 3.12.16 and 3.14.11t: **56/56 tests passed on each**.
+Rust formatting and locked compile passed. GIL remained disabled before
+and after importing EggApp, FastAPI and Starlette, and through requests.
+
+Twelve additional installed-wheel tests:
+- One listener, two independent Python loops/threads, app factory executed
+  on the serving loop. Both lifespans complete before binding; per-loop
+  state remains independent with shallow HTTP copies; both shut down once.
+- Actual two simultaneous requests in a two-slot global admission budget;
+  third receives 503, subsequent request succeeds after release.
+- Two simultaneous distinct 204,800-byte uploads on separate serving
+  threads, exact streamed response bytes with a declared response length.
+- Concurrent shutdown callers share cleanup despite cancellation of one.
+- Partial startup failure cleans already-ready workers, and native bind
+  failure cleans both. Cancellation during startup drains both threads.
+- Unexpected lifespan exit closes listener and reports failure.
+- Cancellation-resistant HTTP cleanup retains the servicing worker's
+  lifespan state; shutdown reports a bounded error and retry succeeds.
+- Actual FastAPI factory per worker, same-thread lifespan/request state
+  and independent request counts. Invalid global capacity/worker/host/port
+  options rejected.
+- Pure Python CPU witness: two real concurrent requests, each consuming
+  0.30 seconds of thread CPU work after a barrier. On this local host
+  (9 logical CPUs in process affinity), ordinary CPython 3.12.16:
+  0.601 seconds summed thread CPU / 0.599 seconds elapsed = 1.004.
+  CPython 3.14.11t: 0.600 seconds CPU / 0.300 seconds elapsed = 2.000,
+  GIL disabled. This establishes actual overlap for this two-thread
+  micro-witness; not a production throughput or universal speedup claim.
+
+The default single-loop Server and all 44 previous tests remain intact.
+The new opt-in ThreadedServer uses one global native semaphore and does
+not queue a second unbounded work list. Per-worker load counters cover
+queued/running tasks; ties rotate. A non-cooperative Python loop cannot be
+force-killed; failed drain keeps the thread available for a later retry.
+Threaded serving remains experimental and loopback-only. No production
+soak, Mac/Windows run, WSGI/RSGI, WebSocket, H2/H3/TLS, process supervisor,
+or full ASGI conformance claim. The draft CI now selects documented
+macos-26 and explicitly checks ARM64; no remote run was executed.
+
+M2b exact local wheel and lock SHA-256s (not published):
+fe041e414202b6f6e1a17d34a6ab177b5ba91294368c7a9404ceae7c6f1f7db2  dist/eggapp-0.1.0-cp311-abi3-manylinux_2_34_x86_64.whl
+26162333f83d4d30daa4926134f1f4837c789a2cc33b49bca54a211a6535339b  dist-ft/eggapp-0.1.0-cp314-cp314t-manylinux_2_34_x86_64.whl
+c47485923a2686b98466741c6f140fffa1c12736c4d99b690ef36eefb477e4c4  Cargo.lock
+
+## EggDrop M2b renamed baseline — 2026-12-29
+
+Restored the exact M2b source archive (SHA-256
+34ee88937c80bcbe939ba6cda260ebe37652626e0b9af49d90ad7fd423f009b5).
+Renamed the Rust package, Python distribution and import namespace, native
+module path, thread labels, examples and tests. The project now uses
+Apache-2.0 with LICENSE and NOTICE included in both wheels; installed metadata
+asserts License-Expression and the two License-File entries. No underlying
+dependency versions or runtime logic changed.
+
+Fresh Linux x86-64 installed debug wheels with Rust 1.89.0, maturin 1.14.1:
+CPython 3.12.16 and CPython 3.14.11t each passed all 56 real loopback tests.
+Rust fmt and locked check passed. Free-threaded GIL remains disabled before
+and after EggDrop, FastAPI and Starlette imports and during requests.
+CPU overlap witness: ordinary Python 0.600s total thread CPU / 0.597s wall
+(1.006), free-threaded 0.600s / 0.300s (1.999), nine available logical CPUs.
+This is a parallelism witness, not a general benchmark.
+
+```text
+d35fbf9597dcc5ddc1591ce5aae3f413805df5ef41edd6c37f9f4c43092db24e  dist/eggdrop-0.1.0-cp311-abi3-manylinux_2_34_x86_64.whl
+49d0bc8bbcff415b963f5495ff4b191162cf4dbd52651033eb6e8c97dc8d1de5  dist-ft/eggdrop-0.1.0-cp314-cp314t-manylinux_2_34_x86_64.whl
+9b94a378b1b4d390b69069136188ace66ed4295aceec3cc57099c4e60411a470  Cargo.lock
+```
+
+Remote Linux/macOS/Windows installed qualification is provided by CI;
+results are pending. This is not a public deployment or package release.
