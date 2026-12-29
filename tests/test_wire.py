@@ -47,6 +47,33 @@ class WireTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(b"".join(e["body"] for e in events), b"abc")
         self.assertEqual(events[-1], {"type": "http.request", "body": b"", "more_body": False})
 
+    async def test_head_representation_length_without_payload_allocation(self):
+        async def app(scope, receive, send):
+            headers = []
+            body = b""
+            if scope["path"] == "/declared":
+                headers = [(b"content-length", b"1099511627776")]
+            elif scope["path"] == "/duplicate":
+                headers = [(b"content-length", b"1"), (b"content-length", b"2")]
+            else:
+                body = b"actual"
+            await send({"type": "http.response.start", "status": 200, "headers": headers})
+            await send({"type": "http.response.body", "body": body})
+
+        async with Server(app, lifespan="off", port=0) as server:
+            for path, expected in ((b"/declared", b"1099511627776"), (b"/actual", b"6")):
+                wire = await request(server.address, b"HEAD " + path +
+                    b" HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+                head, body = wire.split(b"\r\n\r\n", 1)
+                self.assertIn(b"200", head)
+                self.assertIn(b"content-length: " + expected, head.lower())
+                self.assertEqual(body, b"")
+            wire = await request(server.address, b"HEAD /duplicate HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            self.assertIn(b"500", wire)
+            self.assertTrue(wire.endswith(b"\r\n\r\n"))
+            wire = await request(server.address, b"GET /actual HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            self.assertTrue(wire.endswith(b"actual"))
+
     async def test_empty_body_and_sanitized_error(self):
         async def app(scope, receive, send):
             self.assertEqual(await receive(), {"type": "http.request", "body": b"", "more_body": False})

@@ -4,7 +4,7 @@ Experimental downstream application-server project using the published
 `eggserve-server = 0.5.3` and `eggserve-primitives = 0.2.5` crates, not a
 fork or modification of EggServe. Apache-2.0; no package publication yet.
 
-## Current milestone: ASGI/H1 streaming, lifespan and serving loops (M2b)
+## Current milestone: ASGI and WSGI over the shared H1 runtime (M2c)
 
 - One Tokio network runtime and listener. The default `Server` still uses
   one application asyncio loop; opt-in `ThreadedServer` runs independent
@@ -47,7 +47,7 @@ fork or modification of EggServe. Apache-2.0; no package publication yet.
   on normal response completion. Application ownership and admission
   remain separate from wire completion; permits release explicitly after
   coroutine cleanup, not after GC of a captured callback or traceback.
-- Local loopback only, no TLS, HTTP/2, HTTP/3, WSGI, RSGI, WebSocket,
+- Local loopback only, no TLS, HTTP/2, HTTP/3, RSGI, WebSocket,
   full-duplex streaming, trailers or full ASGI conformance yet. Single-event
   responses are buffered until the final body event, not app return.
   Background work retains a bounded admission slot until it returns or is
@@ -90,6 +90,59 @@ fork or modification of EggServe. Apache-2.0; no package publication yet.
   a synchronous per-worker factory for independent framework app instances.
 - Module declares `gil_used = false`; require actual free-threaded installed
   and concurrent-state tests before support claims.
+
+## WSGI applications
+
+```python
+import asyncio
+from flask import Flask
+from eggdrop import WSGIServer
+
+app = Flask(__name__)
+
+@app.get("/")
+def hello():
+    return "Hello from EggDrop"
+
+async def main():
+    async with WSGIServer(app, port=8000, workers=8):
+        await asyncio.Event().wait()
+
+asyncio.run(main())
+```
+
+The WSGI adapter runs synchronous callable/iteration/close on a distinct
+blocking Python thread lane. It uses the same native EggServe listener,
+request framing, backpressure, deadlines and admission semaphore as ASGI.
+`workers` (1–32) sets both thread count and admission slots; an application
+must be thread-safe when more than one worker serves it. Overload receives
+503 rather than an unbounded executor backlog.
+
+- Binary, on-demand `wsgi.input` supports read, readline, iteration,
+  readlines and readinto, with the existing one MiB decoded-body cap.
+  `wsgi.input_terminated` is true because the canonical body stream
+  distinguishes successful EOF from failed or interrupted input. An app
+  can reject `Expect: 100-continue` before reading the upload.
+- CGI metadata preserves Latin-1 path/query/header bytes; duplicate request
+  fields combine according to CGI conventions (Cookie uses a semicolon).
+  The client Proxy header is never promoted to HTTP_PROXY.
+- `start_response` supports pre-commit exc_info replacement, imperative
+  write and iterable byte order, duplicate response headers, bounded streaming
+  and exactly one close call on returned iterables. Empty yields do not
+  commit; write (even empty) commits. Runtime framing is authoritative;
+  invalid declared lengths and hop-by-hop headers fail closed. HEAD retains
+  the equivalent representation length without sending or allocating it.
+- Response completion can precede iterator cleanup; admission does not.
+  Disconnect cancels pending bridge I/O and wakes the blocking thread; its
+  slot is retained until application code and close actually return.
+  Shutdown reports uncooperative tasks, and can be retried after they exit.
+  No Python thread is forcibly killed. The process supervisor remains future
+  work. The bridge still does not support full-duplex uploads/downloads,
+  WebSockets, TLS, HTTP/2, or HTTP/3. Status reason phrases and framing remain
+  canonical EggServe values; HEAD/body-forbidden bodies use the shared
+  buffered completion path, so early header flush is not promised there.
+  This is a bounded WSGI 1.0 implementation with real validator and Flask
+  fixtures, not a claim of exhaustive WSGI conformance.
 
 ## Local test
 
@@ -152,7 +205,7 @@ benchmark or a portable performance guarantee.
    startup readiness, shutdown drain, and cooperative cancellation. M2a
    implements the single serving-loop lifespan/state contract; M2b adds
    opt-in multiple serving loops and local free-threaded CPU-overlap evidence.
-   Next: WSGI bounded blocking worker lane, RSGI native typed interface,
+   M2c adds a qualified bounded WSGI blocking worker lane. Next: RSGI native typed interface,
    independent tests, and more extensive cross-loop resource qualification.
 4. **M3:** WebSocket codec on EggServe's tunnel capability; supervisor, worker
    restart, prebound listeners, Unix sockets, user-facing CLI/config, metrics,

@@ -12,6 +12,10 @@ _MAX_HEADERS = 100
 _MAX_HEADER_BYTES = 32 * 1024
 
 
+class _HTTPDrainError(RuntimeError):
+    """Application tasks are still alive; shutdown may be retried."""
+
+
 class Server:
     """One asyncio loop; local development/proof only. Explicit shutdown required."""
 
@@ -225,6 +229,12 @@ class Server:
                 if not more:
                     if streaming:
                         responder.finish_stream()
+                    elif scope["method"] == "HEAD":
+                        declared = [v for n, v in headers if n.lower() == b"content-length"]
+                        if len(declared) > 1 or (declared and not declared[0].isdigit()):
+                            raise ValueError("invalid HEAD content length")
+                        length = int(declared[0]) if declared else len(data)
+                        responder.complete_head(status, headers, length)
                     else:
                         responder.complete(status, headers, bytes(data))
                     # A final body completes HTTP independently of work the
@@ -259,10 +269,20 @@ class Server:
             for task in (app_task, disconnect):
                 if not task.done():
                     task.cancel()
-            await asyncio.gather(app_task, disconnect, return_exceptions=True)
+            # A second cancellation of the owner during cleanup must not
+            # abandon the app task or skip explicit native ownership release.
+            cleanup = asyncio.gather(app_task, disconnect, return_exceptions=True)
+            interrupted = False
+            while not cleanup.done():
+                try:
+                    await asyncio.shield(cleanup)
+                except asyncio.CancelledError:
+                    interrupted = True
             if pending_read is not None and not pending_read.done():
                 pending_read.cancel()
             responder.release_app()
+            if interrupted:
+                raise asyncio.CancelledError
 
     async def shutdown(self):
         if self._loop is None:
@@ -276,6 +296,8 @@ class Server:
         if self._shutdown_task is None or (
             self._shutdown_task.done() and (
                 self._lifespan is not None or any(not task.done() for task in self._tasks)
+                or (not self._shutdown_task.cancelled()
+                    and isinstance(self._shutdown_task.exception(), _HTTPDrainError))
             )
         ):
             self._closing = True
@@ -300,7 +322,7 @@ class Server:
                 if pending:
                     # Never perform normal lifespan shutdown while an HTTP
                     # task still uses its state. A caller may retry later.
-                    raise RuntimeError("HTTP application tasks did not drain")
+                    raise _HTTPDrainError("HTTP application tasks did not drain")
             if self._lifespan is not None:
                 lifecycle, self._lifespan = self._lifespan, None
                 await lifecycle.stop()
@@ -313,3 +335,5 @@ class Server:
 
 
 from ._threaded import ThreadedServer
+
+from ._wsgi import WSGIServer
