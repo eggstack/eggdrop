@@ -21,10 +21,11 @@ On Windows, select the built wheel explicitly if the shell does not expand the w
 ## Run a server
 
 ```sh
-python examples/hello.py
+python -m eggdrop examples.cli_apps:asgi --interface asgi --lifespan off
 ```
 
 Open <http://127.0.0.1:8000/>. Press Ctrl-C to stop the example.
+The installed `eggdrop` command is equivalent; see the [CLI guide](docs/guides/cli.md) for all four interface selections, import targets and resource options.
 
 | Application | Server | Example |
 |---|---|---|

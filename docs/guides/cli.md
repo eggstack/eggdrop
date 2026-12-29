@@ -1,0 +1,84 @@
+# Command-line server
+
+After installing the wheel, invoke either `eggdrop` or `python -m eggdrop`
+with an import target and an explicit interface. The entry point starts
+one foreground process and one numeric loopback listener. It does not
+change application code or start another process supervisor.
+
+From the repository root, these dependency-free examples are runnable:
+
+```sh
+eggdrop examples.cli_apps:asgi --interface asgi --lifespan off
+eggdrop examples.cli_apps:asgi_factory --interface asgi-threaded --factory --workers 2 --lifespan off
+eggdrop examples.cli_apps:wsgi --interface wsgi --workers 8
+eggdrop examples.cli_apps:rsgi --interface rsgi --workers 1
+```
+
+Run one command at a time or choose different ports. Open
+<http://127.0.0.1:8000/>. The module can be imported from the working
+directory or the normal Python import path; the attribute can be dotted
+(e.g. `myapp:container.application`). The server prints its URL only
+after startup succeeds. `--port 0` asks the OS to select a port, reported
+in that readiness line. `--host` accepts numeric loopback addresses
+such as `127.0.0.1` or `::1`, not public interfaces.
+
+## Choose the interface
+
+| Interface | Callable | Workers |
+|---|---|---|
+| `asgi` | ASGI 3 application | one event loop |
+| `asgi-threaded` | ASGI 3 application or factory | 2 by default |
+| `wsgi` | WSGI application | 8 blocking threads by default |
+| `rsgi` | RSGI 1.6 callable/object or factory | 1 by default |
+
+`--factory` is supported for threaded ASGI and RSGI; the synchronous
+zero-argument factory executes on each worker's own loop thread. For
+single-loop ASGI and WSGI, expose an initialized application callable.
+No automatic guessing of interface or factory is performed.
+
+`--max-tasks` controls shared application admission for ASGI/RSGI
+(default 16, range 1–256). Threaded ASGI and RSGI workers are limited to
+1–32 and at most `--max-tasks`; WSGI uses `--workers` for its admission
+limit (1–32). ASGI lifespan options are `--lifespan auto|on|off` and
+`--lifespan-timeout SECONDS`. RSGI uses `--lifecycle-timeout SECONDS`;
+WSGI does not implement either lifecycle protocol. CLI lifecycle
+timeouts are finite 0.05–60 seconds, with default 10.
+
+## Resource configuration
+
+Every field of the Python [Limits configuration](../reference/configuration.md#per-listener-resource-limits)
+is available with its underscore-separated name written using hyphens.
+For example:
+
+```sh
+eggdrop examples.cli_apps:asgi_factory --interface asgi-threaded --factory --lifespan off --workers 2 --max-tasks 8 --max-connections 32 --max-request-body-bytes 262144 --handler-timeout 5 --response-write-timeout 5
+```
+
+Omitting a limit preserves the existing server defaults. Options
+incompatible with the chosen interface, out-of-range values, invalid
+targets and non-loopback addresses are rejected before application import.
+Run `eggdrop --help` for all flags and defaults, or `eggdrop --version`
+for the installed package version.
+
+## Foreground lifecycle
+
+Ctrl-C requests cooperative shutdown; on POSIX, SIGTERM does the same.
+On Windows, Ctrl-C/Ctrl-Break delivered through an attached console
+request shutdown; terminating a process through the operating system
+does not guarantee graceful cleanup. A stop during application startup
+cancels startup without announcing readiness. During shutdown, native
+connection/application ownership and lifecycle cleanup obey the existing
+server's bounds.
+
+An orderly stop returns exit code 0. Invalid command-line configuration
+returns 2; import, startup, unexpected runtime shutdown or cleanup errors
+return 1. Shutdown failures are reported immediately on standard error,
+including when Python work still holds its slot. A Python thread or
+coroutine which refuses to exit is not force-killed: the process can
+remain alive until it returns, even after a bounded shutdown error is
+reported. A second interrupt does not bypass those cleanup rules.
+Use an external process manager for restart or force-stop policies.
+
+This entry point does not add public exposure, TLS, HTTP/2, HTTP/3,
+multiprocess supervision or application hot reload. See
+[limits and unsupported behavior](../reference/limits.md).

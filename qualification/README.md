@@ -751,3 +751,25 @@ not advertised or partially implemented here.
 Remaining: exact native GitHub matrix for this candidate, broader protocol
 and deployment qualification, process supervision, CLI and operational
 metrics. No public deployment or package publication is implied.
+
+
+## Foreground CLI candidate
+
+This candidate adds installed module/console commands, explicit interfaces,
+adapter-specific options, shared listener limit flags, and cooperative
+foreground signal handling. It does not change public exposure or
+introduce process restarting. Tests exercise real child processes,
+application startup/shutdown, GIL state at import and actual requests,
+invalid options before import, both entry points, and an uncooperative
+WSGI worker which remains alive after a reported bounded shutdown failure.
+The Windows fixture raises SIGINT inside the real child because hosted
+runners may lack a shared console; this does not establish external
+Windows console-signal delivery. POSIX tests send actual SIGINT/SIGTERM.
+
+The cloud executor reset before the initial ordinary subprocess test run.
+The earlier ordinary CLI wheel was built but does not establish the final
+candidate's behavior. The source, tests and docs were reconstructed from
+the retained patches and staged for native CI; no installed CLI test
+results, final wheel hashes, or cross-platform qualification are claimed
+until observed on the exact head. Prior 143-test installed evidence is for
+the parent limits candidate, not this new CLI candidate.
