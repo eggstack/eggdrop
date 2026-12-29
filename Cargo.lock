@@ -22,6 +22,7 @@ dependencies = [
  "eggserve-primitives",
  "eggserve-server",
  "futures-core",
+ "libc",
  "pyo3",
  "tokio",
 ]

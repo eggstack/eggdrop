@@ -1,6 +1,6 @@
 # EggDrop
 
-EggDrop is a Rust-powered Python application server built on [EggServe](https://github.com/eggstack/eggserve). It runs ASGI and WSGI applications over a shared HTTP/1.1 runtime, with bounded streaming, per-request admission and support for free-threaded CPython.
+EggDrop is a Rust-powered Python application server built on [EggServe](https://github.com/eggstack/eggserve). It runs ASGI, WSGI and RSGI HTTP applications over a shared HTTP/1.1 runtime, with bounded streaming, per-request admission and support for free-threaded CPython.
 
 **Current status:** early development, local loopback operation only. Linux, Apple Silicon macOS and Windows have passed installed-wheel tests on CPython 3.12 and free-threaded 3.14. No registry package has been published. Do not expose the current server to untrusted public traffic.
 
@@ -31,6 +31,7 @@ Open <http://127.0.0.1:8000/>. Press Ctrl-C to stop the example.
 | ASGI (one asyncio loop) | `Server` | [Hello world](examples/hello.py), [FastAPI](examples/fastapi_app.py) |
 | ASGI (multiple asyncio loops) | `ThreadedServer` | [Threaded FastAPI](examples/threaded_fastapi.py) |
 | WSGI (blocking worker threads) | `WSGIServer` | [Flask](examples/flask_app.py) |
+| RSGI 1.6 HTTP (one or more loop threads) | `RSGIServer` | [RSGI application](examples/rsgi_app.py) |
 
 For framework examples, install `requirements-framework.txt` in the same environment. Each example listens only on loopback. The guides explain application factories, lifecycle, worker limits, streaming and shutdown.
 
@@ -39,11 +40,12 @@ For framework examples, install `requirements-framework.txt` in the same environ
 - [Installation](docs/installation.md)
 - [ASGI applications](docs/guides/asgi.md)
 - [WSGI applications](docs/guides/wsgi.md)
+- [RSGI HTTP applications](docs/guides/rsgi.md)
 - [Configuration reference](docs/reference/configuration.md)
 - [Supported behavior and limits](docs/reference/limits.md)
 - [Contributing and testing](docs/contributing.md)
 
-RSGI, WebSockets, TLS, HTTP/2, HTTP/3 and public deployment are not supported in the current version.
+RSGI 2.0, WebSockets, TLS, HTTP/2, HTTP/3 and public deployment are not supported in the current version.
 
 ## License
 

@@ -174,6 +174,12 @@ class ThreadedServer:
             raise RuntimeError("server not started")
         return self._server.address
 
+    def _create_worker(self, index):
+        return _Worker(self, index)
+
+    def _ready_timeout(self):
+        return 5
+
     async def start(self):
         if self._loop is not None:
             raise RuntimeError("server cannot be started twice")
@@ -181,13 +187,13 @@ class ThreadedServer:
         self._starting = True
         try:
             for index in range(self.workers):
-                worker = _Worker(self, index)
+                worker = self._create_worker(index)
                 worker.thread.start()
                 self._workers.append(worker)
             await asyncio.wait_for(asyncio.gather(*(
                 asyncio.shield(asyncio.wrap_future(worker.ready))
                 for worker in self._workers
-            )), 5)
+            )), self._ready_timeout())
             # Construct ASGI state and primitives on the serving loop.
             starts = [
                 asyncio.wrap_future(asyncio.run_coroutine_threadsafe(

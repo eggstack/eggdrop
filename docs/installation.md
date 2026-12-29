@@ -20,7 +20,7 @@ maturin build --locked --interpreter python -o dist
 Install the wheel produced in `dist/` using its filename, or on POSIX `python -m pip install dist/eggdrop-*.whl`. Check the import:
 
 ```sh
-python -c "from eggdrop import Server, ThreadedServer, WSGIServer; print('EggDrop installed')"
+python -c "from eggdrop import Server, ThreadedServer, WSGIServer, RSGIServer; print('EggDrop installed')"
 ```
 
 ## Free-threaded Python
@@ -31,7 +31,7 @@ Create the environment with a free-threaded CPython interpreter, such as `python
 python -c "import sys, sysconfig; assert sysconfig.get_config_var('Py_GIL_DISABLED'); assert not sys._is_gil_enabled(); import eggdrop; assert not sys._is_gil_enabled()"
 ```
 
-Use [ThreadedServer](guides/asgi.md#multiple-serving-loops) or [WSGIServer](guides/wsgi.md) for multiple Python worker threads. Ordinary CPython retains the GIL; overlapping I/O is not proof of parallel Python computation. No general speedup is guaranteed.
+Use [ThreadedServer](guides/asgi.md#multiple-serving-loops), [WSGIServer](guides/wsgi.md), or [RSGIServer](guides/rsgi.md) for multiple Python worker threads. Ordinary CPython retains the GIL; overlapping I/O is not proof of parallel Python computation. No general speedup is guaranteed.
 
 ## Framework examples
 

@@ -4,7 +4,7 @@ use eggserve_primitives::canonical::{
     Response, ResponseBody, ResponseStream, ResponseStreamError, StatusCode,
 };
 use eggserve_primitives::request_body_error::RequestBodyError;
-use eggserve_primitives::{RequestBodyPolicy, RequestHead};
+use eggserve_primitives::{BodySource, FileRange, RequestBodyPolicy, RequestHead};
 use eggserve_server::{Request, RuntimeConfig, Server, Service, ServiceError, ServiceFuture};
 use futures_core::Stream;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
@@ -32,6 +32,7 @@ struct AppResponse {
 enum AppBody {
     Buffered(Vec<u8>),
     Head(u64),
+    File(BodySource),
     Streaming(StreamConsumer, Option<u64>),
 }
 
@@ -319,6 +320,72 @@ impl Responder {
         }))
     }
 
+    #[pyo3(signature = (status, headers, path, start, end, declared))]
+    fn complete_file(
+        &self,
+        py: Python<'_>,
+        status: u16,
+        headers: Vec<(Vec<u8>, Vec<u8>)>,
+        path: String,
+        start: Option<u64>,
+        end: Option<u64>,
+        declared: Option<u64>,
+    ) -> PyResult<()> {
+        if !(200..=599).contains(&status)
+            || headers.len() > MAX_HEADER_FIELDS
+            || headers
+                .iter()
+                .map(|(n, v)| n.len().saturating_add(v.len()))
+                .sum::<usize>()
+                > MAX_HEADER_BYTES
+        {
+            return Err(PyValueError::new_err("invalid file response"));
+        }
+        let source = py.detach(move || -> PyResult<BodySource> {
+            if !std::fs::metadata(&path)?.is_file() {
+                return Err(PyValueError::new_err("response requires a regular file"));
+            }
+            let mut options = std::fs::OpenOptions::new();
+            options.read(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                // A file replaced by a FIFO must not block an open indefinitely.
+                options.custom_flags(libc::O_NONBLOCK);
+            }
+            let file = options.open(path)?;
+            let metadata = file.metadata()?;
+            if !metadata.is_file() {
+                return Err(PyValueError::new_err("response requires a regular file"));
+            }
+            let len = metadata.len();
+            let mime = "application/octet-stream";
+            let source = match (start, end) {
+                (None, None) => BodySource::FileFull { file, len, mime },
+                (Some(start), Some(end)) if start < end && end <= len => {
+                    let range = FileRange::try_new(start, end - 1)
+                        .ok_or_else(|| PyValueError::new_err("invalid file range"))?;
+                    BodySource::FileRange {
+                        file,
+                        range,
+                        total_len: len,
+                        mime,
+                    }
+                }
+                _ => return Err(PyValueError::new_err("invalid file range")),
+            };
+            if declared.is_some_and(|n| n != source.len()) {
+                return Err(PyValueError::new_err("file response length mismatch"));
+            }
+            Ok(source)
+        })?;
+        self.finish(Ok(AppResponse {
+            status,
+            headers,
+            body: AppBody::File(source),
+        }))
+    }
+
     fn start_stream(&self, status: u16, headers: Vec<(Vec<u8>, Vec<u8>)>) -> PyResult<()> {
         if !(200..=599).contains(&status)
             || headers.len() > MAX_HEADER_FIELDS
@@ -508,6 +575,10 @@ fn response_from_app(
         AppBody::Head(length) => {
             guard.armed = false;
             ResponseBody::EmptyWithLength(length)
+        }
+        AppBody::File(source) => {
+            guard.armed = false;
+            ResponseBody::File(source)
         }
         AppBody::Streaming(mut stream, length) => {
             if length == Some(0) {

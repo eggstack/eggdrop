@@ -421,3 +421,34 @@ a0e819fb379377f46d83e6f2fad810aa970d5b4e800e6ae56964ace104ce35f7  dist/eggdrop-0
 591c27af5edce2579e811a0a7f5356e733586b71fe97a6b78bdc4cc656df034c  dist-ft/eggdrop-0.1.0-cp314-cp314t-manylinux_2_34_x86_64.whl
 9b94a378b1b4d390b69069136188ace66ed4295aceec3cc57099c4e60411a470  Cargo.lock
 ```
+
+## Stable RSGI 1.6 HTTP adapter (2026-12-29)
+
+Pinned reference: Granian 2.8.10, [RSGI 1.6 specification](https://github.com/emmett-framework/granian/blob/1dea08ec6331c17fbbc6ef6c4a4b92847878fc98/docs/spec/RSGI.md).
+This is not the unreleased RSGI 2.0 interface. The installed Granian
+reference runs the same application for HTTP metadata, request body,
+duplicate headers, streaming, and file/range comparisons.
+
+Fresh installed Linux x86-64 debug wheels (Rust 1.89.0, maturin 1.14.1):
+**96/96 tests** each on CPython 3.12.16 and CPython 3.14.11t. All 79
+previous tests retained; sixteen new RSGI tests and one runnable
+example test. Actual loopback connections verify demand-driven uploads,
+streaming and backpressure, peer disconnect and cleanup, ownership of
+admission slots after response commitment, body overflow, stopped-loop
+initialization/teardown, partial startup failure, HEAD framing,
+regular-file and exclusive range streaming, and pre/postcommit errors.
+GIL remained disabled after EggDrop, Granian and framework imports and
+during requests. Two CPU-bound requests show RSGI CPU/wall ratios
+0.996 (ordinary) and 2.000 (free-threaded); WSGI 1.014 and 1.997;
+ASGI 1.002 and 1.982. These are parallelism witnesses, not throughput
+benchmarks. Native macOS and Windows qualification pending.
+
+```text
+d1275cbe981c905854143ad94fc648e39fc48bdc5336e63c0c49bf4a51b83718  dist/eggdrop-0.1.0-cp311-abi3-manylinux_2_34_x86_64.whl
+600f6ebc1c30cab80b357be0e46cde77a84047a351cef92cef84e9d56a20f097  dist-ft/eggdrop-0.1.0-cp314-cp314t-manylinux_2_34_x86_64.whl
+b82c58980c33efb4aaa5e121f5cf5c024e024aa2c4c08accea97b623b630eebb  Cargo.lock
+```
+
+HTTP/1.1 loopback only; no WebSocket, full-duplex request/response,
+RSGI 2.0, TLS/H2/H3, public deployment or publication. File paths must
+be application-controlled; no automatic static-root confinement.

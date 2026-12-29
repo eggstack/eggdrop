@@ -13,8 +13,13 @@
    startup readiness, shutdown drain, and cooperative cancellation. M2a
    implements the single serving-loop lifespan/state contract; M2b adds
    opt-in multiple serving loops and local free-threaded CPU-overlap evidence.
-   M2c adds a qualified bounded WSGI blocking worker lane. Next: RSGI native typed interface,
-   independent tests, and more extensive cross-loop resource qualification.
+   M2c adds a qualified bounded WSGI blocking worker lane. M2d targets the
+   published RSGI 1.6 HTTP interface with direct native file/stream response
+   and pinned reference wire tests. Remaining HTTP gaps: full-duplex upload and
+   response, disconnect lifecycle and expanded qualification. RSGI 2.0 is a
+   separate interface decision after an actual stable reference release.
+   Expand WSGI framework and free-threaded qualification next, then continue
+   ASGI completeness and WebSockets.
 4. **M3:** WebSocket codec on EggServe's tunnel capability; supervisor, worker
    restart, prebound listeners, Unix sockets, user-facing CLI/config, metrics,
    meaningful load/soak/chaos tests. Never claim thread-kill isolation.
@@ -26,5 +31,6 @@
 Architecture references: [EggServe downstream service contract](https://github.com/eggstack/eggserve/blob/700565fe4d44ec24abbac2189c22bee6a676982f/docs/downstream-app-server.md),
 [ASGI](https://asgi.readthedocs.io/en/latest/specs/www.html),
 [WSGI](https://peps.python.org/pep-3333/),
-[RSGI](https://github.com/emmett-framework/granian/blob/master/docs/spec/RSGI.md),
+[RSGI 1.6](https://github.com/emmett-framework/granian/blob/1dea08ec6331c17fbbc6ef6c4a4b92847878fc98/docs/spec/RSGI.md),
+[RSGI 2.0 development specification](https://github.com/emmett-framework/granian/blob/09ca3c3e8b96dd1bf63b8b6919e34eb45ed23801/docs/spec/RSGI.md),
 [PyO3 free threading](https://pyo3.rs/v0.30.1/free-threading.html).

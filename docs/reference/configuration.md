@@ -1,6 +1,6 @@
 # Configuration reference
 
-All three classes are exported by `eggdrop`. Constructors accept keyword-only settings after the application callable.
+All four classes are exported by `eggdrop`. Constructors accept keyword-only settings after the application callable.
 
 | Option | `Server` | `ThreadedServer` | `WSGIServer` |
 |---|---|---|---|
@@ -13,6 +13,13 @@ All three classes are exported by `eggdrop`. Constructors accept keyword-only se
 | `lifespan_timeout` | 10.0 s | 10.0 s | not applicable |
 
 Only numeric loopback IPs are accepted. Use `port=0` to allocate a port automatically. Lifespan options are auto, on and off; timeouts must be positive finite numbers.
+
+## RSGI settings
+
+`RSGIServer(app, workers=1, app_factory=False, host="127.0.0.1", port=8000, max_tasks=16, lifecycle_timeout=10.0)`
+uses the same global admission bounds as ThreadedServer. Each worker owns its asyncio
+loop. `lifecycle_timeout` sets a startup-wait budget; synchronous lifecycle hooks
+are cooperative, not force-stoppable. See [RSGI](../guides/rsgi.md).
 
 The runtime currently sets a fixed 64 connection cap, 10-second handler and response-write timeouts, 3-second native graceful shutdown timeout and bounded body/header buffers. These are internal limits, not exposed constructor tuning options.
 

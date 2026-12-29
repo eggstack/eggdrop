@@ -1,4 +1,4 @@
-name: EggDrop installed ASGI and WSGI qualification
+name: EggDrop installed ASGI, WSGI and RSGI qualification
 on:
   push:
     branches: [main]
@@ -36,5 +36,5 @@ jobs:
         run: python -c "import importlib.metadata as m; d=m.distribution('eggdrop'); assert d.metadata['License-Expression'] == 'Apache-2.0'; assert set(d.metadata.get_all('License-File')) == {'LICENSE', 'NOTICE'}"
       - run: python -m pip install -r requirements-framework.txt
       - if: matrix.python == '3.14t'
-        run: python -c "import sys,sysconfig; assert sysconfig.get_config_var('Py_GIL_DISABLED'); assert not sys._is_gil_enabled(); import eggdrop, fastapi, starlette, flask, werkzeug; assert not sys._is_gil_enabled()"
+        run: python -c "import sys,sysconfig; assert sysconfig.get_config_var('Py_GIL_DISABLED'); assert not sys._is_gil_enabled(); import eggdrop, fastapi, starlette, flask, werkzeug, granian; assert not sys._is_gil_enabled()"
       - run: python -m unittest discover -s tests -v
