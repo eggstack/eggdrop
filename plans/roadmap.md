@@ -19,8 +19,9 @@
    response, disconnect lifecycle and expanded qualification. RSGI 2.0 is a
    separate interface decision after an actual stable reference release.
    WSGI qualification includes Flask, Django and stdlib reference wire tests.
-   Continue ASGI completeness and WebSockets.
-4. **M3:** WebSocket codec on EggServe's tunnel capability; supervisor, worker
+   Continue ASGI completeness and HTTP full-duplex behavior.
+4. **M3:** ASGI WebSocket codec on EggServe's tunnel capability with bounded
+   native I/O; qualify RSGI separately. Supervisor, worker
    restart, prebound listeners, Unix sockets, user-facing CLI/config, metrics,
    meaningful load/soak/chaos tests. Never claim thread-kill isolation.
 5. **M4:** platform artifact matrix, verified ordinary and free-threaded

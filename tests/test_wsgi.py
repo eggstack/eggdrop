@@ -534,6 +534,27 @@ class WSGITest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(identities), 2)
 
 
+    async def test_early_output_abandons_unread_wsgi_input(self):
+        seen = []
+        def app(env, start):
+            write = start("200 OK", [])
+            write(b"first")
+            try:
+                env["wsgi.input"].read(1)
+            except OSError:
+                seen.append("interrupted")
+            return [b"second"]
+
+        async with WSGIServer(app, port=0, workers=1) as server:
+            wire = await request(server.address,
+                b"POST / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n"
+                b"Content-Length: 5\r\nExpect: 100-continue\r\n\r\n")
+            status, _, body = decode(wire)
+            self.assertEqual((status, body), (200, b"firstsecond"))
+            self.assertNotIn(b"100 Continue", wire)
+        self.assertEqual(seen, ["interrupted"])
+
+
 def sysconfig_free_threaded():
     import sysconfig
     return bool(sysconfig.get_config_var("Py_GIL_DISABLED"))

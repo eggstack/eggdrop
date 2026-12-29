@@ -1,5 +1,6 @@
 """Installed native response-stream witnesses over actual H1 sockets."""
 import asyncio
+import socket
 import unittest
 
 from eggdrop import Server
@@ -110,7 +111,15 @@ class StreamTest(unittest.IsolatedAsyncioTestCase):
                 await send({"type": "http.response.body", "body": b"ok"})
 
         async with Server(app, lifespan="off", port=0, max_tasks=1) as server:
-            reader, writer = await asyncio.open_connection(*server.address, limit=4096)
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            try:
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 8192)
+                sock.setblocking(False)
+                await asyncio.get_running_loop().sock_connect(sock, server.address)
+                reader, writer = await asyncio.open_connection(sock=sock, limit=4096)
+            except BaseException:
+                sock.close()
+                raise
             try:
                 try:
                     writer.transport.pause_reading()
@@ -177,3 +186,43 @@ class StreamTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(body, b"abc")
         else:
             self.assertEqual(wire, b"")
+
+    async def test_early_stream_does_not_invent_disconnect(self):
+        receiving = asyncio.Event()
+        release = asyncio.Event()
+        seen = []
+
+        async def app(scope, receive, send):
+            await send({"type": "http.response.start", "status": 200})
+            await send({"type": "http.response.body", "body": b"first", "more_body": True})
+            await receiving.wait()
+            monitor = asyncio.create_task(receive())
+            try:
+                await release.wait()
+                if monitor.done():
+                    raise RuntimeError("false early disconnect")
+                await send({"type": "http.response.body", "body": b"second"})
+                seen.append(await monitor)
+            finally:
+                monitor.cancel()
+                await asyncio.gather(monitor, return_exceptions=True)
+
+        async with Server(app, lifespan="off", port=0) as server:
+            reader, writer = await asyncio.open_connection(*server.address)
+            try:
+                writer.write(GET)
+                await writer.drain()
+                self.assertIn(b"200", await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 3))
+                self.assertEqual(await read_chunk(reader), b"first")
+                receiving.set()
+                await asyncio.sleep(0.1)
+                release.set()
+                self.assertEqual(await read_chunk(reader), b"second")
+                self.assertEqual(await read_chunk(reader), b"")
+                await asyncio.wait_for(asyncio.gather(*tuple(server._tasks)), 3)
+                self.assertEqual(seen, [{"type": "http.disconnect"}])
+            finally:
+                receiving.set()
+                release.set()
+                writer.close()
+                await writer.wait_closed()

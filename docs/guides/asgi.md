@@ -27,7 +27,7 @@ Runnable examples: [plain ASGI](../../examples/hello.py), [FastAPI](../../exampl
 
 ## Lifespan and state
 
-The server sends ASGI lifespan 2.0 startup before binding. It copies lifespan state shallowly into each request scope. Use `lifespan="on"` to require a successful startup; `"auto"` (default) allows applications which do not implement lifespan, and `"off"` disables it. Failed startup and timeout prevent listening. Shutdown drains HTTP work before lifespan cleanup; `lifespan_timeout` bounds the lifecycle phases separately.
+The server sends ASGI lifespan 2.0 startup before binding. It copies lifespan state shallowly into each request scope. Use `lifespan="on"` to require a successful startup; `"auto"` (default) allows applications which do not implement lifespan, and `"off"` disables it. Failed startup and timeout prevent listening. Shutdown drains HTTP and WebSocket work before lifespan cleanup; `lifespan_timeout` bounds the lifecycle phases separately.
 
 ## Multiple serving loops
 
@@ -61,6 +61,36 @@ Receive request events until `more_body` is false. Each demand reads at most 64 
 
 Backpressure is asynchronous: await each `send`. A final body can complete the response while background application cleanup still owns an admission slot. A committed stream that fails closes rather than sending another status.
 
-Full-duplex upload/download is not supported: committing an early response abandons unread upload data. Response trailers, WebSockets and public deployment are not supported. See [limits](../reference/limits.md) for further details.
+Full-duplex upload/download is not supported: committing an early response abandons unread upload data. Response trailers and public deployment are not supported. See [limits](../reference/limits.md) for further details.
+
+## WebSockets
+
+ASGI WebSocket 2.5 events are supported on the same HTTP/1.1 loopback
+listener, using EggServe's native upgrade capability and the maintained
+Rust Tungstenite codec. The server validates the key and version; the
+application receives `websocket.connect`, then accepts an offered subprotocol
+or closes before acceptance (HTTP 403). After acceptance, text and binary
+messages, fragmentation, ping/pong and close frames are handled by the
+codec. `websocket.disconnect` reports the received close code and reason
+(or 1006 for a lost connection). A send after disconnect raises OSError.
+
+```sh
+python examples/websocket_app.py
+```
+
+Connect to `ws://127.0.0.1:8000/socket`. The runnable example echoes text
+and binary messages. Ordinary HTTP requests still work on the same port.
+Both Server and ThreadedServer support WebSockets; WSGI and RSGI remain
+HTTP-only. The application must enforce its own Origin and authentication
+policy. Compression/extensions, custom HTTP denial-response extension,
+TLS and public service are not supported.
+
+Messages and frames are limited to 1 MiB each, handshake headers to
+32 fields / 8 KiB including server-generated fields. Sends await bounded
+native write completion; receive and send can progress independently.
+A slow peer or application applies backpressure. An idle peer disconnect
+wakes the application; if one unconsumed message is buffered, later wire
+events wait for demand or transport closure. Cancellation-resistant cleanup retains its admission
+slot. See [limits](../reference/limits.md).
 
 [Examples](../../examples/) · [Configuration](../reference/configuration.md)

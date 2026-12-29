@@ -475,3 +475,66 @@ The Django example uses known-length rather than chunked uploads
 because Django's WSGI request wrapper uses Content-Length.
 Native platform results pending. This is not a claim of exhaustive
 WSGI conformance or production Django deployment readiness.
+
+## ASGI HTTP/1.1 WebSocket transport (2026-12-29)
+
+Built on exact published EggServe 0.5.3 TunnelCapability / TunnelIo:
+runtime-owned HTTP transition and transport admission, no replacement
+listener or HTTP parser. Native Tungstenite 0.30.0 / tokio-tungstenite
+0.30.0 (no TLS/provider features) handle framing, masking, fragmentation,
+UTF-8 and control messages. One shared application permit lasts through
+Python cleanup; tunnel ownership remains native until transport closure.
+Independent native read/write halves, one pending inbound message and
+one queued write, 1 MiB frame/message limits and bounded write deadline.
+No extension negotiation. WebSocket scope uses ASGI 2.5; HTTP scope
+continues to use its existing 2.3 contract.
+
+Fresh installed Linux x86-64 debug wheels with Rust 1.89.0 and maturin
+1.14.1: CPython 3.12.16 passed 113/113 in full discovery plus the
+new WSGI early-output regression separately (114 distinct tests);
+CPython 3.14.11t passed 114/114 in full discovery. The twelve WebSocket
+tests exercise actual HTTP upgrade/read-ahead, handshake/key/version
+denial and application denial, cookies/subprotocol, fragmented text,
+binary, ping/pong, close code/reason, malformed frames and 1 MiB limit,
+write backpressure with concurrent inbound progress, peer loss,
+capacity retention/recovery, live shutdown, real Starlette and two
+worker loops, application exception, WSGI/RSGI isolation and runnable
+example. Two CPU-bound WebSocket requests on distinct workers show
+CPU/wall 1.005 ordinary vs 1.999 free-threaded, with GIL disabled on
+the latter. This is a parallelism witness, not a throughput benchmark.
+All prior RSGI, WSGI, Django, ASGI, streaming, lifecycle and platform
+regression tests retained.
+
+The first integrated run intermittently exposed an existing ASGI
+stream/disconnect race: an early committed response closes native upload
+demand, previously reported as immediate peer disconnect, causing
+Starlette to cancel the response mid-stream. The new deterministic
+wire test reproduced missing second chunk before the fix. Native
+abandoned-input notification is now distinct from connection loss;
+ASGI waits until response completion or real disconnect, while WSGI
+and RSGI preserve interrupted-input errors. Existing slow-reader
+assertions retained; the test socket uses an explicit small receive
+buffer before connect, avoiding variable kernel receive-window growth.
+No HTTP full-duplex claim.
+
+Cargo lock adds 21 package entries; all prior versions and checksums
+unchanged. Metadata confirms the added crates' declared Rust MSRV <=
+1.85 and available MIT/Apache-2.0 license choices (r-efi also offers
+LGPL-2.1-or-later). Checked new locked versions against RustSec
+advisory-db a55cc7fefab101e5223852f9110e3f61692a139b: historical
+chacha20, rand, rand_core and tungstenite advisories' patched ranges
+cover the selected versions; no advisory found for the other added
+packages in that snapshot. This is a scoped new-dependency review,
+not a full security audit or release license-bundle gate. SHA-1 is used
+only for the RFC 6455 handshake accept derivation.
+
+```text
+17edb400164cd380472403f786d7f1011f93b408695fbe0a4bcbff096bc0bc3e  Cargo.lock
+b2a9bd9bcec1ccf1245bedd67e161fa7bfbccf6c1bfda31e6a30438dec3c1739  dist/eggdrop-0.1.0-cp311-abi3-manylinux_2_34_x86_64.whl
+8f757e07f05d86fe377ffe822eadb016a4960ece72d7d0b559948b53e9844fbd  dist-ft/eggdrop-0.1.0-cp314-cp314t-manylinux_2_34_x86_64.whl
+```
+
+Native macOS/Windows results for this candidate pending. Loopback only;
+no RSGI WebSocket, permessage-deflate, denial-response extension,
+guaranteed shutdown close frame, TLS/H2/H3, public exposure or
+publication. Application owns Origin and authentication policy.
