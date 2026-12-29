@@ -1,4 +1,4 @@
-"""Experimental ASGI server with bounded body streaming over EggServe's direct H1 runtime."""
+"""ASGI and WSGI serving over EggServe’s HTTP/1.1 runtime."""
 import asyncio
 import contextlib
 from urllib.parse import unquote_to_bytes
@@ -17,7 +17,7 @@ class _HTTPDrainError(RuntimeError):
 
 
 class Server:
-    """One asyncio loop; local development/proof only. Explicit shutdown required."""
+    """Serve ASGI applications on one asyncio loop and a loopback listener."""
 
     def __init__(self, app, *, host="127.0.0.1", port=8000, max_tasks=16,
                  lifespan="auto", lifespan_timeout=10.0):
@@ -52,9 +52,7 @@ class Server:
         self._starting = True
         try:
             await self._start_lifespan()
-            # Bind only after successful lifespan startup. start_native
-            # detaches while waiting for bind; calling directly here avoids
-            # an orphaned native startup on asyncio cancellation.
+            # Direct bind avoids orphaning native startup on cancellation.
             self._server = _native.start_native(self._submit, self.host, self.port, self.max_tasks)
         except BaseException:
             if self._lifespan is not None:
@@ -75,8 +73,7 @@ class Server:
                 self._lifespan = lifecycle
 
     def _lifespan_exited(self, _task):
-        # A lifespan task dying during service is not normal shutdown.
-        # Stop admitting requests and drain native connections.
+        # Loss of lifespan ownership closes admission.
         if not self._closing:
             self._closing = True
             self._shutdown_task = self._loop.create_task(self._shutdown())
@@ -96,8 +93,7 @@ class Server:
         def mark_disconnected():
             disconnected.set()
             receive_done.set()
-        # Native registration is race-safe even when cancellation happened
-        # before this callback reached the app loop.
+        # Registration observes an earlier native disconnect.
         if not responder.register_disconnect(
             lambda: loop.call_soon_threadsafe(mark_disconnected)
         ) or responder.closed:
@@ -114,8 +110,7 @@ class Server:
         scope = dict(raw_scope)
         if self._lifespan is not None:
             scope["state"] = self._lifespan.state.copy()
-        # EggServe path bytes are accepted post-parser origin-form bytes.
-        # Omit optional raw_path at forms where it cannot be asserted.
+        # raw_path is asserted only for origin-form targets.
         raw_path = scope.pop("raw_path")
         scope.update({
             "type": "http",
@@ -125,8 +120,7 @@ class Server:
         })
         if raw_path.startswith(b"/"):
             scope["raw_path"] = raw_path
-        # One demand at a time; an interrupted caller leaves its pending
-        # chunk for the next receive rather than dropping bytes.
+        # Keep one demand and preserve its result across interrupted receives.
         request_delivered = False
         pending_read = None
         receive_lock = asyncio.Lock()
@@ -159,9 +153,7 @@ class Server:
                     if not responder.request_read(notify):
                         return {"type": "http.disconnect"}
                     pending_read = future
-                # asyncio.wait does not cancel the pending native read when a
-                # framework cancels its receive coroutine (e.g. disconnect
-                # polling); preserve its result for the next receive.
+                # asyncio.wait leaves the pending native read intact on cancellation.
                 stop = asyncio.create_task(receive_done.wait())
                 try:
                     await asyncio.wait({pending_read, stop}, return_when=asyncio.FIRST_COMPLETED)
@@ -190,7 +182,7 @@ class Server:
                 if not isinstance(status, int) or not 200 <= status <= 599:
                     raise ValueError("unsupported response status")
                 if event.get("trailers", False):
-                    raise ValueError("trailers not implemented in prototype")
+                    raise ValueError("response trailers are not supported")
                 headers = []
                 total = 0
                 for name, value in event.get("headers", []):
@@ -206,9 +198,7 @@ class Server:
                 if not isinstance(chunk, bytes):
                     raise TypeError("body must be bytes")
                 more = bool(event.get("more_body", False))
-                # Preserve the small buffered path (including HEAD and
-                # body-forbidden status) and commit multi-event streams on
-                # the first body event. EggServe owns all wire framing.
+                # HEAD/body-forbidden responses retain buffered completion.
                 if not streaming and more and scope["method"] != "HEAD" and status not in (204, 205, 304):
                     responder.start_stream(status, headers)
                     streaming = True
@@ -237,8 +227,7 @@ class Server:
                         responder.complete_head(status, headers, length)
                     else:
                         responder.complete(status, headers, bytes(data))
-                    # A final body completes HTTP independently of work the
-                    # application performs afterwards (e.g. BackgroundTask).
+                    # Wire completion does not release application ownership.
                     ended = True
                     receive_done.set()
             else:
@@ -261,7 +250,7 @@ class Server:
         except asyncio.CancelledError:
             raise
         except Exception:
-            # No application exception or request data is reflected to clients.
+            # Sanitize application failures.
             if not ended:
                 with contextlib.suppress(RuntimeError):
                     responder.fail()
@@ -269,8 +258,7 @@ class Server:
             for task in (app_task, disconnect):
                 if not task.done():
                     task.cancel()
-            # A second cancellation of the owner during cleanup must not
-            # abandon the app task or skip explicit native ownership release.
+            # Repeated cancellation cannot abandon cleanup or native ownership.
             cleanup = asyncio.gather(app_task, disconnect, return_exceptions=True)
             interrupted = False
             while not cleanup.done():
@@ -291,8 +279,7 @@ class Server:
             raise RuntimeError("shutdown must use the startup loop")
         if self._starting:
             raise RuntimeError("startup in progress; cancel start first")
-        # Concurrent or canceled callers share one shielded shutdown task.
-        # A retry is possible if uncooperative HTTP tasks deferred cleanup.
+        # Shield shared cleanup; retry after an incomplete drain.
         if self._shutdown_task is None or (
             self._shutdown_task.done() and (
                 self._lifespan is not None or any(not task.done() for task in self._tasks)
@@ -306,8 +293,7 @@ class Server:
         await asyncio.shield(self._shutdown_task)
 
     async def _shutdown(self):
-        # Stop accepting and drain native connections before lifespan shutdown.
-        # HTTP tasks still own app state through their post-response cleanup.
+        # Drain native connections and HTTP tasks before lifespan shutdown.
         try:
             if self._server is not None:
                 await asyncio.to_thread(self._server.shutdown)
@@ -320,8 +306,7 @@ class Server:
             if tasks:
                 _, pending = await asyncio.wait(tasks, timeout=3)
                 if pending:
-                    # Never perform normal lifespan shutdown while an HTTP
-                    # task still uses its state. A caller may retry later.
+                    # HTTP tasks may still reference lifespan state.
                     raise _HTTPDrainError("HTTP application tasks did not drain")
             if self._lifespan is not None:
                 lifecycle, self._lifespan = self._lifespan, None

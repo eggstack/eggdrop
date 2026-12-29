@@ -1,0 +1,8 @@
+# EggDrop documentation
+
+- [Install](installation.md)
+- [ASGI](guides/asgi.md)
+- [WSGI](guides/wsgi.md)
+- [Configuration](reference/configuration.md)
+- [Supported behavior and limits](reference/limits.md)
+- [Contributing](contributing.md)
