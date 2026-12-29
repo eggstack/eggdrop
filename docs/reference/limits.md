@@ -5,7 +5,7 @@ EggDrop is currently loopback-only HTTP/1.1, using EggServe's native parser, fra
 | Resource | Current limit |
 |---|---|
 | Connections | 64 |
-| App admission | `max_tasks` for ASGI; `workers` for WSGI |
+| App admission | `max_tasks` for ASGI/RSGI; `workers` for WSGI |
 | Decoded request body | 1 MiB cumulative |
 | ASGI buffered response | 1 MiB |
 | Stream chunk | 64 KiB |
@@ -18,10 +18,10 @@ Native admission and wire lifetime are distinct: disconnect or response completi
 
 ## Unsupported behavior
 
-- Public bind addresses, TLS, HTTP/2, HTTP/3, RSGI, WebSockets, response trailers and full-duplex uploading/downloading.
+- Public bind addresses, TLS, HTTP/2, HTTP/3, RSGI 2.0, WebSockets, response trailers and full-duplex uploading/downloading.
 - Multiprocess supervision and process-isolation guarantees.
 - Arbitrary custom status reason phrases or hop-by-hop application framing.
-- Full conformance across every ASGI and WSGI implementation or deployment environment.
+- Full conformance across every ASGI, WSGI or RSGI implementation or deployment environment.
 
 The existing tested matrix is ordinary and free-threaded CPython 3.12 and 3.14t on Linux, Apple Silicon macOS and Windows. Free-threaded CPU parallel execution was demonstrated under the test conditions, not a performance guarantee for arbitrary applications.
 

@@ -60,3 +60,15 @@ class ExampleTest(unittest.IsolatedAsyncioTestCase):
                     b"Transfer-Encoding: chunked\r\n\r\n" +
                     f"{len(payload):x}\r\n".encode() + payload + b"\r\n0\r\n\r\n")
             self.assertEqual(decode(await request(server.address, wire)), (200, payload))
+
+    async def test_rsgi(self):
+        async with self.factory("rsgi_app.py")(port=0) as server:
+            self.assertEqual(decode(await request(server.address, GET)),
+                             (200, b"hello from RSGI\n"))
+            wire = GET.replace(b"GET / ", b"GET /stream ")
+            self.assertEqual(decode(await request(server.address, wire)),
+                             (200, b"hello from EggDrop\n"))
+            payload = b"rsgi-echo"
+            wire = (b"POST /echo HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n"
+                    b"Content-Length: " + str(len(payload)).encode() + b"\r\n\r\n" + payload)
+            self.assertEqual(decode(await request(server.address, wire)), (200, payload))

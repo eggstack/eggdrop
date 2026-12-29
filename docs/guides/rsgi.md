@@ -1,0 +1,67 @@
+# RSGI HTTP applications
+
+`eggdrop.RSGIServer` implements a bounded HTTP/1.1 subset of [RSGI 1.6](https://github.com/emmett-framework/granian/blob/1dea08ec6331c17fbbc6ef6c4a4b92847878fc98/docs/spec/RSGI.md), the interface used by the pinned Granian 2.8.10 reference. RSGI 2.0 uses a different interface and is not currently supported.
+
+A coroutine accepts a typed scope and protocol. Unlike ASGI, response methods are synchronous, while body reads and stream sends are awaitable.
+
+```python
+import asyncio
+from eggdrop import RSGIServer
+
+async def app(scope, protocol):
+    if scope.path == "/echo":
+        body = await protocol()
+        protocol.response_bytes(200, [("content-type", "application/octet-stream")], body)
+    else:
+        protocol.response_str(200, [("content-type", "text/plain")], "Hello\n")
+
+async def main():
+    async with RSGIServer(app, workers=2, port=8000):
+        await asyncio.Event().wait()
+
+asyncio.run(main())
+```
+
+See the [runnable RSGI example](../../examples/rsgi_app.py) for GET, POST echo, and response streaming.
+
+## Protocol methods
+
+| Operation | Method |
+|---|---|
+| Read the complete bounded request body | `await protocol()` |
+| Read incremental request chunks | `async for chunk in protocol: ...` |
+| Observe disconnect before response completion | `await protocol.client_disconnect()` |
+| Empty or buffered response | `protocol.response_empty(status, headers)`, `response_bytes`, `response_str` |
+| Stream response | `stream = protocol.response_stream(status, headers)`; await `stream.send_bytes(data)` or `stream.send_str(text)` |
+| File response | `protocol.response_file(status, headers, path)` or `response_file_range(status, headers, path, start, end)` |
+
+A request body is single-consumption. A second response does not replace a committed response. Response streaming uses the native bounded queue and awaitable backpressure. Failed committed streams close without a second status. Request and response length limits remain in force.
+
+The scope exposes lower-case string headers, including `get_all(name)` for duplicates, method, scheme, decoded path, raw query string, protocol/version and endpoint addresses. Like the reference, the string header mapping omits opaque non-ASCII values from `items` and `get_all`; applications that require raw header bytes should use ASGI. The supported scope is origin-form HTTP/1.1. WebSockets and full-duplex upload/download are not supported. Read the upload before opening its response stream. A complete response can finish before application cleanup; a disconnect watcher should be canceled once a response is sent.
+
+## File responses
+
+Pass a trusted, application-selected regular file path. The server opens and
+checks the file on a blocking I/O lane and hands its owned handle to
+EggServe's bounded file streaming runtime without buffering the whole file.
+Range start is inclusive; end is exclusive. Provide appropriate headers, such
+as Content-Type and Content-Range for 206 responses. An explicitly supplied
+Content-Length must match the resolved file length or range. HEAD preserves
+the representation length without reading the body.
+
+Do not use an unvalidated request path as a filesystem path. Missing files
+receive 404; invalid ranges and file errors fail closed (invalid numeric
+range arguments raise ValueError before response commitment). The response
+may finish before application cleanup, but ownership remains until file-open
+work and the application have exited. A blocked filesystem operation cannot
+be forcibly canceled inside the process.
+
+## Worker loops and lifecycle
+
+Each worker has its own Python loop and shares the native listener/admission limit. Set `app_factory=True` for a synchronous factory returning an independent app per worker; otherwise the same object is shared and must be thread-safe.
+
+Application objects may expose `__rsgi__` in preference to their default callable, and synchronous `__rsgi_init__(loop)` and `__rsgi_del__(loop)` hooks. Each hook receives its worker's stopped loop, so it can call `loop.run_until_complete(...)`. All initialization must succeed before the listener binds. HTTP application work drains before cleanup. Remaining worker tasks are canceled and drained before the stopped-loop del hook; the hook can use the loop to complete cleanup. Uncooperative Python threads cannot be force-stopped.
+
+Free-threaded CPython plus compatible dependencies support CPU parallelism across workers. Use the [installation guide](../installation.md) and [configuration reference](../reference/configuration.md).
+
+[Limits](../reference/limits.md)
