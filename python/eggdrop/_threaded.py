@@ -76,8 +76,7 @@ class _Worker:
         self.supervisor._release(self)
 
     async def _drain(self):
-        # This runs on the owning loop. Never shutdown lifespan concurrently
-        # with startup or with application tasks that still reference state.
+        # Shutdown lifespan only after startup and application ownership end.
         starter = self.startup_task
         if starter is not None and not starter.done():
             starter.cancel()
@@ -93,8 +92,7 @@ class _Worker:
                 error = exc
                 if any(not task.done() for task in self.owner._tasks):
                     return False, error
-        # Account for app-spawned tasks and a lifespan coroutine that ignored
-        # cancellation even after its startup/shutdown error was reported.
+        # Retain cancellation-resistant application and lifespan tasks.
         residual = asyncio.all_tasks() - {asyncio.current_task()}
         for task in residual:
             if not task.cancelling():
@@ -112,8 +110,7 @@ class _Worker:
             await asyncio.wait_for(asyncio.shield(asyncio.wrap_future(self.ready)), 2)
             if self.drain_future is None or self.drain_future.done():
                 self.drain_future = asyncio.run_coroutine_threadsafe(self._drain(), self.loop)
-            # A blocked Python loop cannot service cancellation. Leave its
-            # thread intact and allow a later shutdown retry; never force it.
+            # A blocked loop must remain owned for shutdown retry.
             drained, error = await asyncio.wait_for(
                 asyncio.shield(asyncio.wrap_future(self.drain_future)),
                 self.supervisor.lifespan_timeout + 8,
@@ -191,8 +188,7 @@ class ThreadedServer:
                 asyncio.shield(asyncio.wrap_future(worker.ready))
                 for worker in self._workers
             )), 5)
-            # The wrapper futures are control-loop-local. All ASGI state and
-            # asyncio locks/events are created only on their serving loop.
+            # Construct ASGI state and primitives on the serving loop.
             starts = [
                 asyncio.wrap_future(asyncio.run_coroutine_threadsafe(
                     worker.start_application(), worker.loop
@@ -212,8 +208,7 @@ class ThreadedServer:
             return self
         except BaseException as primary:
             self._begin_shutdown()
-            # A second caller may cancel this wait; the shared cleanup task
-            # itself remains alive, so a later shutdown can finish it.
+            # Cancellation of a waiter must not cancel shared cleanup.
             try:
                 await asyncio.shield(self._shutdown_task)
             except Exception as cleanup:
@@ -246,9 +241,7 @@ class ThreadedServer:
             worker.load -= 1
 
     def _submit(self, scope, responder):
-        # Native acquire precedes dispatch, so at most max_tasks callbacks
-        # can be queued/running across all loops. Pick the least loaded with
-        # rotating tie-break; do not create another admission queue.
+        # Native admission precedes least-loaded dispatch; no second queue.
         with self._lock:
             if not self._closing:
                 n = len(self._workers)

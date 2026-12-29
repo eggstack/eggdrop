@@ -1,4 +1,4 @@
-//! Bounded H1 ASGI proof with demand-driven request and streamed response bodies.
+//! Bounded HTTP/1.1 application bridge.
 use bytes::Bytes;
 use eggserve_primitives::canonical::{
     Response, ResponseBody, ResponseStream, ResponseStreamError, StatusCode,
@@ -71,10 +71,7 @@ impl Stream for StreamConsumer {
         match self.rx.poll_recv(cx) {
             Poll::Ready(Some(chunk)) => {
                 self.emitted += chunk.len() as u64;
-                // A fixed-length transport may stop polling after precisely
-                // the declared payload is handed to it, without polling EOF.
-                // That is not an early-abort signal. This records transport
-                // acceptance, not actual receipt by the peer.
+                // Fixed-length transports may stop polling at the declared length, not EOF.
                 if self.expected == Some(self.emitted) {
                     self.state.declared_exhausted.store(true, Ordering::Release);
                     if let Some(guard) = &mut self.guard {
@@ -142,10 +139,7 @@ fn request_read_error(error: RequestBodyError) -> ServiceError {
 
 type Reply = Result<AppResponse, ()>;
 
-// A single native cancellation notification. The callback is registered on
-// the owning Python loop and invoked at most once, off Tokio I/O workers.
-// Registration and firing use the same short mutex, with no Python code
-// executed under the lock; firing before registration is observable.
+// Register/fire serialize so cancellation before registration is observable.
 #[derive(Default)]
 struct DisconnectState {
     cancelled: bool,
@@ -196,15 +190,13 @@ impl Disconnect {
             state.callback.take()
         };
         if let Some(callback) = callback {
-            // The callback merely enqueues Event.set on the designated loop.
-            // It captures no Responder and never waits for application work.
+            // The callback enqueues on the owner loop without retaining the responder.
             enqueue_callback(runtime, callback);
         }
     }
 }
 
-// Covers lifecycle cancellation, timeout, dropped service futures, and
-// dispatcher failure, even when Python has not registered its callback yet.
+// Dropping the service future signals disconnect even before registration.
 struct DisconnectGuard {
     signal: Arc<Disconnect>,
     runtime: tokio::runtime::Handle,
@@ -267,8 +259,7 @@ impl Responder {
         self.disconnect.register(callback)
     }
 
-    /// Request one bounded chunk. The loop owns the callback and never
-    /// blocks waiting for a network read on a Python or Tokio worker.
+    /// Request one bounded chunk without blocking an I/O worker.
     fn request_read(&self, callback: Py<PyAny>) -> PyResult<bool> {
         match self.read_requests.try_send(callback) {
             Ok(()) => Ok(true),
@@ -303,8 +294,7 @@ impl Responder {
         }))
     }
 
-    // HEAD is an adapter boundary: preserve equivalent-GET representation
-    // length without fabricating payload bytes or exposing this on GET.
+    // HEAD preserves equivalent-GET length without allocating payload.
     fn complete_head(
         &self,
         status: u16,
@@ -340,8 +330,7 @@ impl Responder {
         {
             return Err(PyValueError::new_err("response exceeds supported bounds"));
         }
-        // The canonical runtime owns framing. Honor one valid declared length,
-        // but never accept ambiguous or caller-supplied transfer coding.
+        // Reject ambiguous length and caller-supplied transfer coding.
         let mut known_length = None;
         for (name, value) in &headers {
             if name.eq_ignore_ascii_case(b"transfer-encoding") {
@@ -398,9 +387,7 @@ impl Responder {
         Ok(())
     }
 
-    // On a full bounded channel arm one one-shot notification, not a blocking
-    // thread. Dequeue and registration serialize the callback slot, preventing
-    // a lost capacity notification between the failed reservation and arming.
+    // Serialize dequeue and callback registration to avoid a lost capacity wake.
     fn try_chunk(&self, chunk: &Bound<'_, PyBytes>, writable: Py<PyAny>) -> PyResult<bool> {
         if chunk.as_bytes().len() > STREAM_CHUNK {
             return Err(PyValueError::new_err("stream chunk exceeds bound"));
@@ -464,9 +451,7 @@ impl Responder {
         Ok(())
     }
 
-    // Only the owning Python supervisor calls this, after the app and its
-    // cancellation cleanup have exited. Do not tie admission release to
-    // Python GC: a saved send closure or exception traceback may retain us.
+    // Release explicitly after application cleanup; Python closures may outlive it.
     fn release_app(&self) -> PyResult<()> {
         let stream = self
             .stream
@@ -497,8 +482,7 @@ impl Responder {
             .take()
             .is_some()
         {
-            // Closing an incomplete producer delivers one stream error, not a
-            // second response. An abandoned producer behaves the same way.
+            // Incomplete committed streams fail without a second response.
             return Ok(());
         }
         self.finish(Err(()))
@@ -540,7 +524,7 @@ fn response_from_app(
         .status(status)
         .body(body)
         .map_err(|_| ServiceError::internal("response construction"))?;
-    // Never map through a dictionary or decode opaque values as UTF-8.
+    // Preserve duplicate headers and opaque value bytes.
     for (name, value) in app.headers {
         let name =
             String::from_utf8(name).map_err(|_| ServiceError::internal("invalid header name"))?;
@@ -579,7 +563,7 @@ impl Service for Bridge {
                 runtime: tokio::runtime::Handle::current(),
                 armed: true,
             };
-            // Attach only to schedule work, never wait on a Python coroutine from a Tokio worker.
+            // Attach to schedule Python work, not wait for it.
             let schedule = tokio::task::spawn_blocking(move || {
                 Python::attach(|py| -> PyResult<()> {
                     let spec = PyDict::new(py);
@@ -625,9 +609,7 @@ impl Service for Bridge {
                     .map_err(|_| ServiceError::internal("dispatcher unavailable")),
             };
             reply?;
-            // No prefetch: only a Python receive() demand polls the canonical
-            // request body. Retain at most the remainder of one transport
-            // frame, itself bounded by the canonical cumulative body limit.
+            // Poll only on Python demand; retain at most one bounded frame remainder.
             let mut remainder = Bytes::new();
             let response = loop {
                 let callback = tokio::select! {
@@ -656,8 +638,7 @@ impl Service for Bridge {
                             continue;
                         }
                         Err(error) => {
-                            // No fabricated successful EOF. The canonical
-                            // failed body state forces connection closure.
+                            // Body failure must not become successful EOF.
                             return Err(request_read_error(error));
                         }
                     }
@@ -666,9 +647,7 @@ impl Service for Bridge {
                 let chunk = remainder.split_to(size);
                 deliver_read(&guard.runtime, callback, "chunk", chunk);
             };
-            // An early response abandons any unread input; EggServe owns
-            // deciding whether the connection may safely be reused.
-            // Full-duplex upload/download is not supported by this bridge.
+            // Early response abandons unread input; EggServe decides connection reuse.
             reads.close();
             while let Ok(callback) = reads.try_recv() {
                 deliver_read(&guard.runtime, callback, "disconnect", Bytes::new());
@@ -731,7 +710,7 @@ fn start_native(
         .map_err(|_| PyValueError::new_err("host must be a numeric IP address"))?;
     if !ip.is_loopback() || !(1..=256).contains(&max_tasks) {
         return Err(PyValueError::new_err(
-            "prototype requires loopback and 1..=256 app tasks",
+            "host must be loopback; max_tasks must be in 1..=256",
         ));
     }
     let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(1);

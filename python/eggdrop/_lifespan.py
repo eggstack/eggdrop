@@ -42,8 +42,7 @@ class Lifespan:
     async def _send(self, event):
         kind = event.get("type")
         if kind in ("lifespan.startup.failed", "lifespan.shutdown.failed"):
-            # This message is available only to the Python server caller;
-            # never return it to an HTTP peer. Bound and sanitize controls.
+            # Bound and sanitize local-only failure text.
             message = event.get("message", "")
             if isinstance(message, str):
                 self._failure_message = "".join(
@@ -75,8 +74,7 @@ class Lifespan:
 
     @staticmethod
     def _observe(task):
-        # Always retrieve late exceptions, even after a bounded cancellation
-        # wait has elapsed. Nothing is reflected to HTTP clients.
+        # Retrieve late exceptions after bounded cancellation.
         if not task.cancelled():
             task.exception()
 
@@ -102,16 +100,13 @@ class Lifespan:
             if self._startup in done:
                 if self._startup.result() == "lifespan.startup.failed":
                     raise self._failure("startup")
-                # A completed startup event cannot be followed by app exit:
-                # the same task must remain alive to receive shutdown.
+                # Successful startup must remain alive for shutdown.
                 if self.task.done():
                     raise RuntimeError("ASGI lifespan exited after startup")
                 return True
             if self.task in done:
                 if self.mode == "auto" and self.phase == "startup":
-                    # ASGI permits unsupported applications to raise on the
-                    # lifespan scope. Never reuse their partially initialized
-                    # state, nor send a shutdown event to an unsupported app.
+                    # Unsupported lifespan cannot retain partially initialized state.
                     self.state.clear()
                     self.phase = "unsupported"
                     return False
@@ -123,8 +118,7 @@ class Lifespan:
             raise
 
     async def stop(self):
-        # Used only after all HTTP app tasks have exited, including on bind
-        # failure after a successful startup.
+        # Stop only after HTTP ownership has ended.
         if self.phase != "running" or self.task.done():
             self.phase = "failed"
             await self.abort()
@@ -144,8 +138,7 @@ class Lifespan:
                 raise TimeoutError("ASGI lifespan shutdown timed out")
             if self._shutdown.result() == "lifespan.shutdown.failed":
                 raise self._failure("shutdown")
-            # Completion confirms cleanup. Also join the task within the same
-            # deadline, avoiding an orphaned lifespan coroutine on shutdown.
+            # Join the coroutine within the same shutdown deadline.
             if not self.task.done():
                 done, _ = await asyncio.wait(
                     {self.task}, timeout=max(0, deadline - self._loop.time())

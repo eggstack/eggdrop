@@ -171,8 +171,7 @@ def _environ(scope, bridge, receive, multithread):
         "wsgi.multithread": multithread,
         "wsgi.multiprocess": False,
         "wsgi.run_once": False,
-        # Canonical EggServe frames the decoded stream and reports body errors
-        # as interrupted reads, not EOF. Werkzeug may therefore read to EOF.
+        # Canonical body failures are interruptions, not EOF.
         "wsgi.input_terminated": True,
     }
     if scope["client"] is not None:
@@ -184,7 +183,7 @@ def _environ(scope, bridge, receive, multithread):
         env["CONTENT_TYPE"] = b",".join(content_type).decode("latin-1")
     for name, values in headers.items():
         key = "HTTP_" + name.decode("ascii").upper().replace("-", "_")
-        # httpoxy: never promote a client Proxy header into CGI HTTP_PROXY.
+        # Prevent httpoxy.
         if key == "HTTP_PROXY":
             continue
         separator = b"; " if name == b"cookie" else b","
@@ -235,7 +234,7 @@ class _Response:
             self.length = known_length
             return self.write
         finally:
-            # Do not retain exc_info (which can contain the app traceback).
+            # Avoid retaining the application traceback.
             exc_info = None
 
     def _start(self):
@@ -244,8 +243,7 @@ class _Response:
         if not self.committed:
             self.bridge.call(self.send, {"type": "http.response.start", "status": self.status,
                                          "headers": self.headers})
-            # The shared bridge commits streaming responses on the first body
-            # event. Once start is accepted, no replacement event is legal.
+            # The accepted start cannot be replaced on the shared bridge.
             self.committed = True
 
     def _body_length_applies(self):
@@ -257,8 +255,7 @@ class _Response:
         if self._body_length_applies() and self.length is not None and self.sent + len(chunk) > self.length:
             raise ValueError("WSGI response exceeds declared length")
         self._start()
-        # A call to write(), even empty, is a commitment. Empty iteration
-        # yields are handled separately and must not commit headers.
+        # Empty write commits; empty iteration yields do not.
         for offset in range(0, max(1, len(chunk)), _STREAM_CHUNK):
             self.bridge.call(self.send, {"type": "http.response.body",
                                          "body": chunk[offset:offset + _STREAM_CHUNK],
@@ -296,15 +293,14 @@ class WSGIServer(Server):
         try:
             return await super().start()
         except BaseException:
-            # A repeated start must not destroy a live executor.
+            # Preserve a live executor on duplicate start.
             if self._server is None and not self._tasks:
                 self._executor.shutdown(wait=False, cancel_futures=True)
             raise
 
     async def _shutdown(self):
         await super()._shutdown()
-        # All application tasks have returned; no blocking join on the owner
-        # loop is necessary. Never close the lane during incomplete cleanup.
+        # Only close the lane after application drain.
         self._executor.shutdown(wait=False, cancel_futures=True)
 
     def _execute(self, scope, bridge, receive, send):
@@ -326,22 +322,19 @@ class WSGIServer(Server):
         except BaseException as error:
             if isinstance(error, Exception):
                 raise
-            # A worker-raised SystemExit/KeyboardInterrupt must not stop
-            # the asyncio owner loop when the executor future is awaited.
+            # Contain worker aborts before awaiting them on the owner loop.
             raise RuntimeError("WSGI application aborted") from None
 
     async def _invoke_wsgi(self, scope, receive, send):
         loop = asyncio.get_running_loop()
         bridge = _Bridge(loop)
-        # The existing native semaphore is capped to the number of workers.
-        # No requests beyond it can submit to this executor's internal queue.
+        # Native admission is capped to the worker count.
         work = loop.run_in_executor(self._executor, self._execute, scope, bridge, receive, send)
         try:
             await asyncio.shield(work)
         except asyncio.CancelledError:
             bridge.stop()
-            # Waking blocked bridge reads/writes does not mean the callable
-            # has exited. Keep the ASGI/native ownership through actual close.
+            # Keep native ownership until the worker and iterable close return.
             while not work.done():
                 try:
                     await asyncio.shield(work)
