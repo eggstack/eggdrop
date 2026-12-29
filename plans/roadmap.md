@@ -26,8 +26,8 @@
    Shared listener limits expose validated finite resource/deadline settings.
    ASGI HTTP denial-response extension requires an upstream service-level
    close-after-response contract; ordinary tunnel denial leaves H1 reuse possible.
-   Supervisor, worker
-   restart, prebound listeners, Unix sockets, user-facing CLI/config, metrics,
+   Foreground CLI over one listener, followed by process supervision, worker
+   restart, prebound listeners, Unix sockets, configuration files, metrics,
    meaningful load/soak/chaos tests. Never claim thread-kill isolation.
 5. **M4:** platform artifact matrix, verified ordinary and free-threaded
    wheels including 3.14t, look at 3.15t and aarch64. H2/H3/PQC through

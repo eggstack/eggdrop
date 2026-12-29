@@ -1,6 +1,6 @@
 # Configuration reference
 
-All four classes are exported by `eggdrop`. Constructors accept keyword-only settings after the application callable.
+All four classes are exported by `eggdrop`. The [command-line server](../guides/cli.md) exposes the same listener settings as flags. Constructors accept keyword-only settings after the application callable.
 
 | Option | `Server` | `ThreadedServer` | `WSGIServer` |
 |---|---|---|---|
