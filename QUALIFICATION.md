@@ -336,3 +336,56 @@ d35fbf9597dcc5ddc1591ce5aae3f413805df5ef41edd6c37f9f4c43092db24e  dist/eggdrop-0
 
 Remote Linux/macOS/Windows installed qualification is provided by CI;
 results are pending. This is not a public deployment or package release.
+
+## M2c — bounded WSGI, HEAD representation, cleanup retry (2026-12-29)
+
+The renamed M2b baseline (main 70378d4d12df9c7052aba3d1ca8a38ce65818737)
+passed all six jobs in the [native installed matrix](https://github.com/eggstack/eggdrop/actions/runs/52418915861):
+Linux x86-64, macOS arm64 with actual architecture assertion, Windows x86-64,
+ordinary CPython 3.12 and free-threaded 3.14. Free-threaded CPU overlap
+witness ratios were respectively 1.999, 1.991 and 2.005, 56 tests per job.
+
+M2c retains the shared native listener and ownership semaphore. The WSGI
+blocking lane uses exactly the same number of worker threads and admission
+slots. It supports demand-driven binary reads, CGI metadata, bounded output,
+write/iterable order, delayed header commitment, exc_info, iterator close,
+cooperative disconnect and drain. Flask 3.1.3 / Werkzeug 3.1.9, pinned
+transitive framework dependencies, and stdlib wsgiref validator are actual
+installed-wheel witnesses, not mocks. Test framework dependencies only;
+no new Rust dependencies or changes to the dependency lock.
+
+Two real shared-boundary failures surfaced during qualification: Flask HEAD
+lost representation length because the native buffered body was empty;
+and shutdown retry after delayed cleanup had exited replayed the previous
+drain error. HEAD now uses EggServe's canonical HEAD-only EmptyWithLength
+with a native request-method guard. A 1 TiB representation length is
+verified on the wire without fabricating payload. Duplicate HEAD length
+fails closed. Repeated owner cancellation shields app cleanup until it
+returns, with explicit permit release; typed drain timeout allows retry
+even after tasks have exited. The ordinary ASGI tests remain intact.
+
+Fresh local Linux x86-64 installed debug wheels, Rust 1.89.0, maturin 1.14.1:
+**75/75 tests** each CPython 3.12.16 and CPython 3.14.11t. All 56 baseline
+tests retained, 18 new WSGI and one shared HEAD regression. Actual wire
+witnesses include known/chunked 204800-byte Flask upload echo, demand before
+100 Continue, early rejection, empty yield vs empty write, pre/post
+commit exception, write/iter/close order, body overflow not falsified as
+EOF, stalled reader, peer disconnect, retained slot while close blocks,
+two-worker saturation/recovery, uncooperative shutdown and successful
+retry, worker-raised SystemExit containment, and actual HEAD/GET framing.
+GIL remains disabled before/after EggDrop, FastAPI, Starlette, Flask and
+Werkzeug imports and actual requests. WSGI two-thread CPU overlap ordinary
+0.501s / 0.499s = 1.004, free-threaded 0.501s / 0.250s = 2.000. This is a
+local parallelism witness, not a general throughput benchmark.
+Rust fmt/check --locked, installed license metadata and diff checks passed.
+
+```text
+eaa3a33c86c72af5a922ca590df8b34042321dac497a4b8595eef005ee8d0985  dist/eggdrop-0.1.0-cp311-abi3-manylinux_2_34_x86_64.whl
+419d16236f11e42dea7a1e0c23f3946a5eca0d704bfe61331592e4794690c7e7  dist-ft/eggdrop-0.1.0-cp314-cp314t-manylinux_2_34_x86_64.whl
+9b94a378b1b4d390b69069136188ace66ed4295aceec3cc57099c4e60411a470  Cargo.lock
+```
+
+M2c remote native qualification pending; this is a bounded WSGI 1.0
+prototype, not exhaustive PEP 3333 conformance. No TLS/H2/H3/WebSocket,
+RSGI, public deployment or registry publication. Canonical reason
+phrases/framing and buffered HEAD/body-forbidden completion remain.

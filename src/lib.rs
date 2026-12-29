@@ -31,6 +31,7 @@ struct AppResponse {
 
 enum AppBody {
     Buffered(Vec<u8>),
+    Head(u64),
     Streaming(StreamConsumer, Option<u64>),
 }
 
@@ -220,6 +221,7 @@ impl Drop for DisconnectGuard {
 
 #[pyclass]
 struct Responder {
+    is_head: bool,
     sender: Mutex<Option<oneshot::Sender<Reply>>>,
     disconnect: Arc<Disconnect>,
     stream: Mutex<Option<StreamProducer>>,
@@ -298,6 +300,32 @@ impl Responder {
             status,
             headers,
             body: AppBody::Buffered(body.as_bytes().to_vec()),
+        }))
+    }
+
+    // HEAD is an adapter boundary: preserve equivalent-GET representation
+    // length without fabricating payload bytes or exposing this on GET.
+    fn complete_head(
+        &self,
+        status: u16,
+        headers: Vec<(Vec<u8>, Vec<u8>)>,
+        length: u64,
+    ) -> PyResult<()> {
+        if !self.is_head
+            || !(200..=599).contains(&status)
+            || headers.len() > MAX_HEADER_FIELDS
+            || headers
+                .iter()
+                .map(|(n, v)| n.len().saturating_add(v.len()))
+                .sum::<usize>()
+                > MAX_HEADER_BYTES
+        {
+            return Err(PyValueError::new_err("invalid HEAD response"));
+        }
+        self.finish(Ok(AppResponse {
+            status,
+            headers,
+            body: AppBody::Head(length),
         }))
     }
 
@@ -493,6 +521,10 @@ fn response_from_app(
             guard.armed = false;
             ResponseBody::Bytes(bytes)
         }
+        AppBody::Head(length) => {
+            guard.armed = false;
+            ResponseBody::EmptyWithLength(length)
+        }
         AppBody::Streaming(mut stream, length) => {
             if length == Some(0) {
                 guard.armed = false;
@@ -575,6 +607,7 @@ impl Service for Bridge {
                     let responder = Py::new(
                         py,
                         Responder {
+                            is_head: head.method().is_head(),
                             sender: Mutex::new(Some(sender)),
                             disconnect,
                             stream: Mutex::new(None),
