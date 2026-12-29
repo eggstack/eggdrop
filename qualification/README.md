@@ -656,3 +656,98 @@ subprotocols or custom response headers, and its transport does not expose
 extension negotiation or custom close codes. HTTP/2, HTTP/3, TLS, public
 bind, multiprocess supervision, complete protocol conformance and
 production/load qualification remain open. Loopback-only; no publication.
+
+## Shared listener limit configuration (2026-12-29)
+
+Base: RSGI WebSocket candidate `12816c9c233317373549b081fe253949ad4ead8c`,
+tree `84c3b38bdca295c2104db566eb60591d247e81e0`. Tested source tree
+before this evidence note: `75aeed51e136d937ac15773104274fe961c6da2c`.
+The lockfile is unchanged. The registry EggServe 0.5.3 and primitives 0.2.5
+remain the transport authority. No public bind or upstream changes.
+
+The immutable `Limits` object configures native connection admission,
+request header count/bytes, cumulative request body, application response
+head/buffer, WebSocket message/frame caps, header and body read deadlines,
+handler deadline, and HTTP/WS write deadlines. Existing application permits
+remain tied to application cleanup rather than wire completion. All
+constructors use the same validated settings; omitted settings preserve
+the original defaults. A forged configuration with invalid limits fails
+at the native boundary before a bind. No additional queues, scheduling
+domains, or unbounded response buffers are introduced.
+
+Loopback evidence:
+- Connection cap of one closes an additional accepted TCP socket while the
+  admitted app remains active; after release, a new request returns 200.
+- All four server constructors accept a 256-byte body at the configured
+  ceiling and return 413 for 257 bytes in both fixed-length and chunked
+  requests. Request header count and byte excess return 431. Application
+  response head excess returns sanitized 500; ASGI/RSGI buffered response
+  excess does not commit a partial 200. WSGI streaming is intentionally
+  not limited by the buffered-response ceiling.
+- A configured 0.75 s precommit handler deadline returns 504. Incomplete
+  headers close the socket without a response; incomplete body consumption
+  returns 504 under a separate body deadline. The next request succeeds.
+- A 256-byte WebSocket frame/message ceiling is verified for ASGI single/
+  threaded and RSGI; 257-byte messages, including fragmentation across
+  individually allowed frames, receive close 1009. Oversized application
+  sends fail before enqueue, while exactly bounded sends succeed.
+- Actual HTTP and ASGI/RSGI WebSocket slow-reader tests use a small preconnect
+  receive window, sustained observed producer plateau and a configured 2 s
+  write budget. Applications stop before the entire payload is sent, with
+  the peer still open. The normal HTTP route remains reachable.
+- The documented example is exercised via its actual server factory, with
+  successful local response and native 413 for an oversized body.
+
+Clean restored Linux x86_64 workspace after a transient executor reset:
+official Rust 1.89.0 channel manifest and all four downloaded component
+hashes verified, maturin 1.14.1, pinned CPython 3.12.16 ordinary and
+3.14.11t free-threaded. Cargo source fetch used the unchanged lock;
+both wheels subsequently built locked and offline. All eight package
+Python files in each wheel are byte-identical to source. Apache-2.0
+license metadata includes LICENSE and NOTICE. Formatting, source-comment
+style, and Git whitespace checks passed.
+
+| Installed wheel suite | Result | Duration |
+|---|---:|---:|
+| CPython 3.12.16 | 143/143 | 53.227 s |
+| CPython 3.14.11t | 143/143 | 52.934 s |
+
+The 143 tests comprise all 132 retained tests plus ten configurable limit
+wire/validation tests and the runnable limits example. Before the reset,
+eight targeted ordinary tests passed; after restoration, all ten targeted
+ordinary tests passed in 17.514 s and the complete suites above passed.
+The incomplete pre-reset write-deadline test run is not counted.
+The free-threaded interpreter retained a disabled GIL after imports of
+EggDrop, FastAPI, Starlette, Flask, Werkzeug, Granian and Django, and after
+the entire suite. CPU/wall ratios with real concurrent independent workers:
+ASGI HTTP 1.638, ASGI WebSocket 1.958, RSGI HTTP 1.998, RSGI WebSocket
+1.997, WSGI 1.668, Django WSGI 1.991; not a throughput benchmark or a
+performance guarantee.
+
+Artifact SHA256:
+- ordinary wheel: `da0c2f4bbfab4af0f2a6d86adbe3ce34c0ee8e579eb9e57ee9471648e06ab994`
+- free-threaded wheel: `516c3f6b547bdcade22546e7e6ad1e8a9403dafd10adb19bd32ccd515e734299`
+- unchanged Cargo.lock: `17edb400164cd380472403f786d7f1011f93b408695fbe0a4bcbff096bc0bc3e`
+
+### ASGI denial-response extension boundary
+
+The [ASGI denial-response extension](https://asgi.readthedocs.io/en/latest/extensions.html#websocket-denial-response)
+requires a final HTTP denial followed by connection close. Exact installed
+RSGI WebSocket base on a real loopback upgrade request returned HTTP 401
+with Content-Length: 0 and no Connection: close. A subsequent ordinary GET
+on that same TCP connection returned 200 and the application payload.
+This establishes that the ordinary native tunnel refusal does not itself
+close the H1 connection. EggServe 0.5.3
+`connection/pipeline.rs` routes an unaccepted tunnel through normal response
+normalization. Primitives 0.2.5 `canonical/response.rs` strips hop-by-hop
+headers; EggServe's `connection/lifecycle.rs` owns its private
+close-after-response disposition. Application code cannot force correct
+connection closure by injecting a framing header. A separate upstream
+service-level close-after-response contract is needed, with tests for
+the full denial body, header validity, bounded streaming, no upgrade, and
+no second HTTP request on the refused connection. The ASGI extension is
+not advertised or partially implemented here.
+
+Remaining: exact native GitHub matrix for this candidate, broader protocol
+and deployment qualification, process supervision, CLI and operational
+metrics. No public deployment or package publication is implied.

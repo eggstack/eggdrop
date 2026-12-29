@@ -206,7 +206,12 @@ class LimitWire(unittest.IsolatedAsyncioTestCase):
                         try:
                             w.write(wire)
                             await w.drain()
-                            result = await asyncio.wait_for(r.read(), 3)
+                            try:
+                                result = await asyncio.wait_for(r.read(), 3)
+                            except ConnectionResetError:
+                                if expected is not None:
+                                    raise
+                                result = b""
                             if expected is None:
                                 self.assertEqual(result, b"")
                             else:

@@ -90,3 +90,11 @@ class ExampleTest(unittest.IsolatedAsyncioTestCase):
             finally:
                 writer.close()
                 await writer.wait_closed()
+
+    async def test_limits(self):
+        async with self.factory("limits_app.py")(port=0) as server:
+            self.assertEqual(decode(await request(server.address, GET)),
+                             (200, b"bounded listener\n"))
+            oversized = (b"POST / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n"
+                         b"Content-Length: 65537\r\n\r\n")
+            self.assertEqual(decode(await request(server.address, oversized))[0], 413)
