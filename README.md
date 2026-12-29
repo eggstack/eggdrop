@@ -30,10 +30,10 @@ Open <http://127.0.0.1:8000/>. Press Ctrl-C to stop the example.
 |---|---|---|
 | ASGI (one asyncio loop) | `Server` | [Hello world](examples/hello.py), [FastAPI](examples/fastapi_app.py) |
 | ASGI (multiple asyncio loops) | `ThreadedServer` | [Threaded FastAPI](examples/threaded_fastapi.py) |
-| WSGI (blocking worker threads) | `WSGIServer` | [Flask](examples/flask_app.py) |
+| WSGI (blocking worker threads) | `WSGIServer` | [Flask](examples/flask_app.py), [Django](examples/django_app.py) |
 | RSGI 1.6 HTTP (one or more loop threads) | `RSGIServer` | [RSGI application](examples/rsgi_app.py) |
 
-For framework examples, install `requirements-framework.txt` in the same environment. Each example listens only on loopback. The guides explain application factories, lifecycle, worker limits, streaming and shutdown.
+For framework examples, use Python 3.12 or newer and install `requirements-framework.txt` in the same environment. Each example listens only on loopback. The guides explain application factories, lifecycle, worker limits, streaming and shutdown.
 
 ## Documentation
 

@@ -18,8 +18,8 @@
    and pinned reference wire tests. Remaining HTTP gaps: full-duplex upload and
    response, disconnect lifecycle and expanded qualification. RSGI 2.0 is a
    separate interface decision after an actual stable reference release.
-   Expand WSGI framework and free-threaded qualification next, then continue
-   ASGI completeness and WebSockets.
+   WSGI qualification includes Flask, Django and stdlib reference wire tests.
+   Continue ASGI completeness and WebSockets.
 4. **M3:** WebSocket codec on EggServe's tunnel capability; supervisor, worker
    restart, prebound listeners, Unix sockets, user-facing CLI/config, metrics,
    meaningful load/soak/chaos tests. Never claim thread-kill isolation.

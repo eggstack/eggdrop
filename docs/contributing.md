@@ -19,4 +19,4 @@ Run the tests against the installed wheel, not an import-path substitute. Build 
 - Keep inline comments minimal. Prefer self-describing names and concise explanations only where an invariant, boundary or non-obvious safety condition needs explanation. Tests may explain what an assertion proves.
 - Preserve existing behavior, licensing, dependency pins and the native qualification matrix.
 
-The [examples](../examples/) are exercised by installed-wheel smoke tests. RSGI wire compatibility uses the pinned Granian 2.8.10 reference; this is a test dependency, not a runtime dependency.
+The [examples](../examples/) are exercised by installed-wheel smoke tests. WSGI wire tests include Flask, Django and the stdlib wsgiref reference server. RSGI wire compatibility uses the pinned Granian 2.8.10 reference; this is a test dependency, not a runtime dependency.

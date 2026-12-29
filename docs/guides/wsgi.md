@@ -20,7 +20,7 @@ async def main():
 asyncio.run(main())
 ```
 
-Runnable example: [Flask](../../examples/flask_app.py). It also provides a POST endpoint that echoes request data.
+Runnable examples: [Flask](../../examples/flask_app.py) and [Django](../../examples/django_app.py). Both provide a POST endpoint that echoes request data. From the repository root, after installing the pinned framework dependencies, launch the Django example with `python -m examples.django_app`. For an existing Django project, supply its `project.wsgi.application` to WSGIServer. The local example is not a production Django configuration. Django expects Content-Length for its request-body wrapper; send known-length uploads to that app.
 
 The number of workers (1–32) is also the global WSGI app admission limit. A saturated listener responds with 503 instead of indefinitely queuing app work. With multiple workers, the app and its dependencies must be thread-safe.
 
@@ -31,6 +31,6 @@ The number of workers (1–32) is also the global WSGI app admission limit. A sa
 - `start_response` accepts the WSGI status and header list. Preserve ordering with imperative write calls and yielded bytes. Empty yields do not commit headers; write does. Hop-by-hop framing headers are runtime-owned.
 - Closing an iterable releases its application admission slot only after actual cleanup, even on disconnect. A failed committed response is truncated without a second status.
 
-EggDrop supports the bounded HTTP WSGI subset described here, verified using stdlib wsgiref and Flask/Werkzeug fixtures. It is not exhaustive PEP 3333 conformance. Threads cannot be forcibly stopped; shutdown reports non-cooperative work and permits retry after it exits.
+EggDrop supports the bounded HTTP WSGI subset described here, verified using stdlib wsgiref (including a real reference server), Flask/Werkzeug and Django fixtures. It is not exhaustive PEP 3333 conformance. Threads cannot be forcibly stopped; shutdown reports non-cooperative work and permits retry after it exits.
 
 [Configuration](../reference/configuration.md) · [Limits](../reference/limits.md)
