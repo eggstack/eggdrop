@@ -170,6 +170,31 @@ class StreamTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(b"secret", wire)
 
     async def test_known_length_underflow_does_not_forge_completion(self):
+        finish = asyncio.Event()
+
+        async def app(scope, receive, send):
+            await send({"type": "http.response.start", "status": 200,
+                        "headers": [(b"content-length", b"6")]})
+            await send({"type": "http.response.body", "body": b"abc", "more_body": True})
+            await finish.wait()
+            await send({"type": "http.response.body"})
+
+        async with Server(app, lifespan="off", port=0) as server:
+            reader, writer = await asyncio.open_connection(*server.address)
+            try:
+                writer.write(GET)
+                await writer.drain()
+                head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 3)
+                self.assertIn(b"content-length: 6", head.lower())
+                self.assertEqual(await asyncio.wait_for(reader.readexactly(3), 3), b"abc")
+                finish.set()
+                self.assertEqual(await asyncio.wait_for(reader.read(), 3), b"")
+            finally:
+                finish.set()
+                writer.close()
+                await writer.wait_closed()
+
+    async def test_immediate_length_underflow_cannot_pad_or_retry(self):
         async def app(scope, receive, send):
             await send({"type": "http.response.start", "status": 200,
                         "headers": [(b"content-length", b"6")]})
@@ -178,12 +203,10 @@ class StreamTest(unittest.IsolatedAsyncioTestCase):
 
         async with Server(app, lifespan="off", port=0) as server:
             wire = await request(server.address, GET)
-        # Header may have been committed before producer EOF. In that case
-        # the runtime must close on short payload, never pad or send a 500.
         if b"\r\n\r\n" in wire:
             head, body = wire.split(b"\r\n\r\n", 1)
             self.assertIn(b"content-length: 6", head.lower())
-            self.assertEqual(body, b"abc")
+            self.assertTrue(b"abc".startswith(body))
         else:
             self.assertEqual(wire, b"")
 
@@ -196,6 +219,7 @@ class StreamTest(unittest.IsolatedAsyncioTestCase):
             await send({"type": "http.response.start", "status": 200})
             await send({"type": "http.response.body", "body": b"first", "more_body": True})
             await receiving.wait()
+            self.assertEqual(await receive(), {"type": "http.request", "body": b"", "more_body": False})
             monitor = asyncio.create_task(receive())
             try:
                 await release.wait()

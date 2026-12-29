@@ -61,7 +61,9 @@ Receive request events until `more_body` is false. Each demand reads at most 64 
 
 Backpressure is asynchronous: await each `send`. A final body can complete the response while background application cleanup still owns an admission slot. A committed stream that fails closes rather than sending another status.
 
-Full-duplex upload/download is not supported: committing an early response abandons unread upload data. Response trailers and public deployment are not supported. See [limits](../reference/limits.md) for further details.
+ASGI streaming permits continued upload reads after the response starts. For example, an application can send an initial response chunk while a client is still uploading, then await additional request events. A pending receive remains active across response commitment. The upload is still demand-driven and subject to the cumulative body limit and EggServe's body deadline. A final response abandons any remaining upload; the connection may close rather than be reused. A failed upload after commitment closes an incomplete response instead of sending a second status.
+
+Run [the duplex echo example](../../examples/duplex_app.py) with `python examples/duplex_app.py`. It sends a readiness marker before receiving the upload, then echoes the bytes as they arrive. Use a client that can read a streaming response while sending its request (some HTTP clients buffer one direction). Buffered final responses and the WSGI/RSGI adapters do not provide this behavior. Response trailers and public deployment are not supported. See [limits](../reference/limits.md) for further details.
 
 ## WebSockets
 

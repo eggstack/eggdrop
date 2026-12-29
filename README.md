@@ -28,7 +28,7 @@ Open <http://127.0.0.1:8000/>. Press Ctrl-C to stop the example.
 
 | Application | Server | Example |
 |---|---|---|
-| ASGI (one asyncio loop) | `Server` | [Hello world](examples/hello.py), [FastAPI](examples/fastapi_app.py), [WebSocket echo](examples/websocket_app.py) |
+| ASGI (one asyncio loop) | `Server` | [Hello world](examples/hello.py), [FastAPI](examples/fastapi_app.py), [WebSocket echo](examples/websocket_app.py), [Duplex echo](examples/duplex_app.py) |
 | ASGI (multiple asyncio loops) | `ThreadedServer` | [Threaded FastAPI](examples/threaded_fastapi.py) |
 | WSGI (blocking worker threads) | `WSGIServer` | [Flask](examples/flask_app.py), [Django](examples/django_app.py) |
 | RSGI 1.6 HTTP (one or more loop threads) | `RSGIServer` | [RSGI application](examples/rsgi_app.py) |

@@ -15,11 +15,12 @@
    opt-in multiple serving loops and local free-threaded CPU-overlap evidence.
    M2c adds a qualified bounded WSGI blocking worker lane. M2d targets the
    published RSGI 1.6 HTTP interface with direct native file/stream response
-   and pinned reference wire tests. Remaining HTTP gaps: full-duplex upload and
-   response, disconnect lifecycle and expanded qualification. RSGI 2.0 is a
+   and pinned reference wire tests. ASGI HTTP supports demand-driven upload reads after response
+   commitment. Remaining HTTP gaps include expanded disconnect/lifecycle and
+   cross-platform qualification; WSGI/RSGI retain their existing upload semantics. RSGI 2.0 is a
    separate interface decision after an actual stable reference release.
    WSGI qualification includes Flask, Django and stdlib reference wire tests.
-   Continue ASGI completeness and HTTP full-duplex behavior.
+   Continue ASGI completeness and adapter-specific compatibility.
 4. **M3:** ASGI WebSocket codec on EggServe's tunnel capability with bounded
    native I/O; qualify RSGI separately. Supervisor, worker
    restart, prebound listeners, Unix sockets, user-facing CLI/config, metrics,
