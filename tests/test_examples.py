@@ -72,3 +72,21 @@ class ExampleTest(unittest.IsolatedAsyncioTestCase):
             wire = (b"POST /echo HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n"
                     b"Content-Length: " + str(len(payload)).encode() + b"\r\n\r\n" + payload)
             self.assertEqual(decode(await request(server.address, wire)), (200, payload))
+
+    async def test_duplex(self):
+        from test_request_streaming import read_head
+        from test_streaming import read_chunk
+        async with self.factory("duplex_app.py")(port=0) as server:
+            reader, writer = await asyncio.open_connection(*server.address)
+            try:
+                writer.write(b"POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 4\r\nConnection: close\r\n\r\n")
+                await writer.drain()
+                self.assertIn(b"200", await read_head(reader))
+                self.assertEqual(await read_chunk(reader), b"ready\n")
+                writer.write(b"echo")
+                await writer.drain()
+                self.assertEqual(await read_chunk(reader), b"echo")
+                self.assertEqual(await read_chunk(reader), b"")
+            finally:
+                writer.close()
+                await writer.wait_closed()

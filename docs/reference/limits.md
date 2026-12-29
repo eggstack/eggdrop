@@ -19,11 +19,13 @@ EggDrop is currently loopback-only HTTP/1.1, using EggServe's native parser, fra
 | WebSocket send completion timeout | 10 seconds |
 | Native graceful shutdown timeout | 3 seconds |
 
+ASGI streaming retains one demand-driven upload reader through response commitment. The existing request body limit and native body-read deadline still apply; unread input is abandoned on final response.
+
 Native admission and wire lifetime are distinct: disconnect or response completion does not free an app slot until the application has stopped, including cleanup. There is no force-kill of Python threads or coroutines. Declared HEAD representation length does not allocate payload; body-forbidden responses use canonical suppression. Application exceptions are sanitized before commitment, while errors after commitment close the incomplete stream.
 
 ## Unsupported behavior
 
-- Public bind addresses, TLS, HTTP/2, HTTP/3, RSGI 2.0, RSGI/WSGI WebSockets, WebSocket extensions and custom HTTP denial-response extension, response trailers and full-duplex uploading/downloading.
+- Public bind addresses, TLS, HTTP/2, HTTP/3, RSGI 2.0, RSGI/WSGI WebSockets, WebSocket extensions and custom HTTP denial-response extension, response trailers and full-duplex uploading/downloading for WSGI/RSGI.
 - Multiprocess supervision and process-isolation guarantees.
 - Arbitrary custom status reason phrases or hop-by-hop application framing.
 - Full conformance across every ASGI, WSGI or RSGI implementation or deployment environment.

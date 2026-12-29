@@ -6,7 +6,7 @@ use eggserve_primitives::canonical::{
     Response, ResponseBody, ResponseStream, ResponseStreamError, StatusCode,
 };
 use eggserve_primitives::request_body_error::RequestBodyError;
-use eggserve_primitives::{BodySource, FileRange, RequestBodyPolicy, RequestHead};
+use eggserve_primitives::{BodySource, FileRange, RequestBody, RequestBodyPolicy, RequestHead};
 use eggserve_server::{Request, RuntimeConfig, Server, Service, ServiceError, ServiceFuture};
 use futures_core::Stream;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::thread::JoinHandle;
 use std::time::Duration;
-use tokio::sync::{mpsc, oneshot, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{mpsc, oneshot, Notify, OwnedSemaphorePermit, Semaphore};
 
 const MAX_HEADER_FIELDS: usize = 100;
 const MAX_HEADER_BYTES: usize = 32 * 1024;
@@ -46,6 +46,7 @@ struct StreamState {
     complete: AtomicBool,
     declared_exhausted: AtomicBool,
     writable: Mutex<Option<Py<PyAny>>>,
+    stop_reading: Notify,
 }
 
 struct StreamProducer {
@@ -53,6 +54,12 @@ struct StreamProducer {
     state: Arc<StreamState>,
     expected: Option<u64>,
     accepted: u64,
+}
+
+impl Drop for StreamProducer {
+    fn drop(&mut self) {
+        self.state.stop_reading.notify_one();
+    }
 }
 
 struct StreamConsumer {
@@ -137,6 +144,54 @@ fn request_read_error(error: RequestBodyError) -> ServiceError {
         }
         RequestBodyError::ReadTimeout => ServiceError::rejected(408, "request body timeout"),
         _ => ServiceError::rejected(400, "invalid request body"),
+    }
+}
+
+struct RequestReader {
+    body: RequestBody,
+    requests: mpsc::Receiver<Py<PyAny>>,
+    pending: Option<Py<PyAny>>,
+    remainder: Bytes,
+    runtime: tokio::runtime::Handle,
+}
+
+impl RequestReader {
+    async fn next(&mut self) -> Result<bool, RequestBodyError> {
+        if self.pending.is_none() {
+            self.pending = self.requests.recv().await;
+        }
+        if self.pending.is_none() {
+            return Ok(false);
+        }
+        if self.remainder.is_empty() {
+            match self.body.next_chunk().await? {
+                Some(chunk) => self.remainder = chunk,
+                None => {
+                    if let Some(callback) = self.pending.take() {
+                        deliver_read(&self.runtime, callback, "eof", Bytes::new());
+                    }
+                    return Ok(false);
+                }
+            }
+        }
+        let size = self.remainder.len().min(STREAM_CHUNK);
+        let chunk = self.remainder.split_to(size);
+        if let Some(callback) = self.pending.take() {
+            deliver_read(&self.runtime, callback, "chunk", chunk);
+        }
+        Ok(true)
+    }
+}
+
+impl Drop for RequestReader {
+    fn drop(&mut self) {
+        self.requests.close();
+        if let Some(callback) = self.pending.take() {
+            deliver_read(&self.runtime, callback, "abandoned", Bytes::new());
+        }
+        while let Ok(callback) = self.requests.try_recv() {
+            deliver_read(&self.runtime, callback, "abandoned", Bytes::new());
+        }
     }
 }
 
@@ -642,8 +697,8 @@ impl Service for Bridge {
             let permit = Arc::clone(&self.permits)
                 .try_acquire_owned()
                 .map_err(|_| ServiceError::rejected(503, "application capacity"))?;
-            let (head, mut body, connection, lifecycle) = request.into_parts_with_lifecycle();
-            let (read_requests, mut reads) = mpsc::channel(1);
+            let (head, body, connection, lifecycle) = request.into_parts_with_lifecycle();
+            let (read_requests, reads) = mpsc::channel(1);
             let dispatcher = Arc::clone(&self.dispatcher);
             let (sender, mut receiver) = oneshot::channel();
             let disconnect = Arc::new(Disconnect::default());
@@ -698,53 +753,60 @@ impl Service for Bridge {
                     .map_err(|_| ServiceError::internal("dispatcher unavailable")),
             };
             reply?;
-            // Poll only on Python demand; retain at most one bounded frame remainder.
-            let mut remainder = Bytes::new();
+            let mut reader = RequestReader {
+                body,
+                requests: reads,
+                pending: None,
+                remainder: Bytes::new(),
+                runtime: guard.runtime.clone(),
+            };
+            let mut reading = true;
             let response = loop {
-                let callback = tokio::select! {
+                tokio::select! {
                     biased;
                     _ = lifecycle.cancelled() => return Err(ServiceError::internal("request cancelled")),
                     result = &mut receiver => break result,
-                    callback = reads.recv() => match callback {
-                        Some(callback) => callback,
-                        None => break receiver.await,
-                    },
-                };
-                if remainder.is_empty() {
-                    let result = tokio::select! {
-                        biased;
-                        _ = lifecycle.cancelled() => return Err(ServiceError::internal("request cancelled")),
-                        result = &mut receiver => {
-                            deliver_read(&guard.runtime, callback, "abandoned", Bytes::new());
-                            break result;
-                        },
-                        result = body.next_chunk() => result,
-                    };
-                    match result {
-                        Ok(Some(chunk)) => remainder = chunk,
-                        Ok(None) => {
-                            deliver_read(&guard.runtime, callback, "eof", Bytes::new());
-                            continue;
-                        }
-                        Err(error) => {
-                            // Body failure must not become successful EOF.
-                            return Err(request_read_error(error));
-                        }
+                    result = reader.next(), if reading => {
+                        reading = result.map_err(request_read_error)?;
                     }
                 }
-                let size = remainder.len().min(STREAM_CHUNK);
-                let chunk = remainder.split_to(size);
-                deliver_read(&guard.runtime, callback, "chunk", chunk);
             };
-            // Early response abandons unread input; EggServe decides connection reuse.
-            reads.close();
-            while let Ok(callback) = reads.try_recv() {
-                deliver_read(&guard.runtime, callback, "abandoned", Bytes::new());
-            }
-            drop(body);
             let response = response
                 .map_err(|_| ServiceError::internal("application dropped response"))?
                 .map_err(|_| ServiceError::internal("application failed"))?;
+            // ASGI streaming can delegate the body past service return. WSGI/RSGI
+            // and buffered responses retain the immediate abandonment contract.
+            if self.websockets && reading {
+                if let AppBody::Streaming(stream, _) = &response.body {
+                    let state = Arc::clone(&stream.state);
+                    let disconnect = Arc::clone(&guard.signal);
+                    let runtime = guard.runtime.clone();
+                    tokio::spawn(async move {
+                        loop {
+                            tokio::select! {
+                                biased;
+                                _ = state.stop_reading.notified() => break,
+                                _ = lifecycle.cancelled() => {
+                                    disconnect.cancel(&runtime);
+                                    break;
+                                },
+                                result = reader.next() => match result {
+                                    Ok(true) => {},
+                                    Ok(false) => break,
+                                    Err(_) => {
+                                        disconnect.cancel(&runtime);
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    });
+                } else {
+                    drop(reader);
+                }
+            } else {
+                drop(reader);
+            }
             response_from_app(response, guard)
         })
     }

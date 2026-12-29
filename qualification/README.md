@@ -538,3 +538,47 @@ Native macOS/Windows results for this candidate pending. Loopback only;
 no RSGI WebSocket, permessage-deflate, denial-response extension,
 guaranteed shutdown close frame, TLS/H2/H3, public exposure or
 publication. Application owns Origin and authentication policy.
+
+## ASGI HTTP duplex qualification (2026-12-29)
+
+Using registry EggServe 0.5.3 and primitives 0.2.5 with their exact
+Cargo.lock checksums, the native bridge transfers the demand-driven request
+reader to a single async continuation after ASGI streaming response
+commitment. The pending callback and frame remainder survive the transfer.
+Application stream termination, native request cancellation, reader EOF or
+failure stops the continuation. EggServe tracks delegated body ownership and
+the remaining body-read deadline; its HTTP framing governs connection reuse.
+No upstream changes or new dependencies. WSGI/RSGI and buffered responses
+retain their original early abandonment contract.
+
+Live H1 socket tests send only part of a fixed or chunked upload, receive
+the first response chunk, send the rest, read the correct final response and
+reuse the connection. They cover a pending receive at commitment, threaded
+ASGI, streaming rejection without 100 Continue, overflow after response
+commitment (truncated response without a second status or successful upload
+EOF), peer loss with cleanup retaining the admission slot, and a runnable
+duplex echo example. On the prior WebSocket candidate four of five initial
+duplex tests timed out; all five passed after the bridge change. An existing
+empty-body monitor now consumes the normal empty request event before
+waiting for disconnect. Known-length underflow has separate deterministic
+post-wire-commit and immediate failure tests: an immediate close may
+discard unsent bytes but cannot pad the payload or send a second status.
+
+- Linux x86_64, Rust 1.89.0, maturin 1.14.1, ordinary CPython 3.12.16:
+  installed wheel 122/122 tests.
+- Linux x86_64, free-threaded CPython 3.14.11t: installed wheel 122/122
+  tests; GIL disabled after framework imports and actual requests.
+- Two-thread CPU/wall witnesses on free-threaded Python: ASGI 1.984,
+  RSGI 1.999, WSGI 2.000, Django 2.000 and WebSocket 1.997. These are
+  compute-overlap witnesses, not throughput benchmarks.
+- Cargo fmt/check --locked, source comment guard and diff check passed.
+- Cargo.lock SHA256:
+  `17edb400164cd380472403f786d7f1011f93b408695fbe0a4bcbff096bc0bc3e`.
+- Wheel SHA256 ordinary:
+  `169e9ce5b7a59d1d15ac2c39dbf843ebeb8f778f0cd778b4fa93392aac3f9cba`;
+  free-threaded:
+  `77442ccb6aec77efa3c6c76886e317a84e40bbc37c421302b9ff6cfadd6402ff`.
+
+The Linux results do not establish the new candidate's macOS or Windows
+coverage. No public deployment, response trailers, TLS/H2/H3, RSGI
+WebSocket or WSGI/RSGI full-duplex claim.
