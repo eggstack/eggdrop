@@ -843,6 +843,14 @@ impl NativeServer {
         (a.ip().to_string(), a.port())
     }
 
+    #[getter]
+    fn finished(&self) -> PyResult<bool> {
+        self.thread
+            .lock()
+            .map(|slot| slot.as_ref().is_none_or(|thread| thread.is_finished()))
+            .map_err(|_| PyRuntimeError::new_err("server state poisoned"))
+    }
+
     fn shutdown(&self, py: Python<'_>) -> PyResult<()> {
         self.control.shutdown();
         let join = self
