@@ -66,7 +66,7 @@ def _validate(parser, args):
     if not sep or not all(part.isidentifier() for part in (*module.split("."), *attr.split("."))):
         parser.error("target must be MODULE:ATTRIBUTE with nonempty dotted identifiers")
     try:
-        if not ipaddress.ip_address(args.host).is_loopback:
+        if "%" in args.host or not ipaddress.ip_address(args.host).is_loopback:
             raise ValueError
     except ValueError:
         parser.error("--host must be a numeric loopback IP")

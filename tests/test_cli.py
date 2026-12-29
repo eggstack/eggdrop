@@ -124,6 +124,7 @@ class CLI(unittest.IsolatedAsyncioTestCase):
         cases = [
             (["fixture_app:asgi"], b"--interface"),
             (["fixture_app:asgi", "--interface", "asgi", "--host", "0.0.0.0"], b"loopback"),
+            (["fixture_app:asgi", "--interface", "asgi", "--host", "::1%lo"], b"loopback"),
             (["fixture_app:asgi", "--interface", "asgi", "--port", "65536"], b"--port"),
             (["fixture_app:asgi", "--interface", "asgi", "--workers", "2"], b"--workers"),
             (["fixture_app:asgi", "--interface", "asgi-threaded", "--max-tasks", "1"], b"--workers"),
