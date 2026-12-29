@@ -136,6 +136,8 @@ class ThreadedServer:
     factory on its own event loop to construct its independent ASGI app.
     """
 
+    _websockets = True
+
     def __init__(self, app, *, workers=2, app_factory=False, host="127.0.0.1",
                  port=8000, max_tasks=16, lifespan="auto", lifespan_timeout=10.0):
         if not callable(app):
@@ -206,7 +208,7 @@ class ThreadedServer:
                 if self._failed:
                     raise RuntimeError("worker lifespan exited during startup")
             self._server = _native.start_native(
-                self._submit, self.host, self.port, self.max_tasks
+                self._submit, self.host, self.port, self.max_tasks, self._websockets
             )
             with self._lock:
                 if self._failed:

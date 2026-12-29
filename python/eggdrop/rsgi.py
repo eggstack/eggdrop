@@ -196,7 +196,7 @@ class HTTPProtocol:
                     raise ProtocolClosed("request body interrupted")
                 kind, chunk = self._pending_read.result()
                 self._pending_read = None
-                if kind == "disconnect":
+                if kind in ("disconnect", "abandoned"):
                     raise ProtocolClosed("request body interrupted")
                 self._eof = kind == "eof"
                 return chunk
@@ -489,6 +489,8 @@ class _RSGIWorker(_Worker):
 
 class RSGIServer(ThreadedServer):
     """Serve RSGI 1.6 HTTP applications on one or more Python loop threads."""
+
+    _websockets = False
 
     def __init__(self, app, *, workers=1, app_factory=False, host="127.0.0.1",
                  port=8000, max_tasks=16, lifecycle_timeout=10.0):

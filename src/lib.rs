@@ -1,4 +1,6 @@
 //! Bounded HTTP/1.1 application bridge.
+mod websocket;
+
 use bytes::Bytes;
 use eggserve_primitives::canonical::{
     Response, ResponseBody, ResponseStream, ResponseStreamError, StatusCode,
@@ -559,6 +561,7 @@ impl Responder {
 struct Bridge {
     dispatcher: Arc<Py<PyAny>>,
     permits: Arc<Semaphore>,
+    websockets: bool,
 }
 
 fn response_from_app(
@@ -613,6 +616,21 @@ fn address(addr: Option<SocketAddr>) -> Option<(String, u16)> {
 }
 
 impl Service for Bridge {
+    fn call_with_tunnel(
+        &self,
+        request: Request,
+        tunnel: Option<eggserve_server::tunnel::TunnelCapability>,
+    ) -> ServiceFuture<'_> {
+        if self.websockets {
+            if let Some(capability) = tunnel {
+                if websocket::is_websocket(&capability) {
+                    return Box::pin(self.websocket(request, capability));
+                }
+            }
+        }
+        self.call(request)
+    }
+
     fn request_body_policy(&self, _: &RequestHead) -> RequestBodyPolicy {
         RequestBodyPolicy::Stream {
             max_bytes: MAX_BUFFER as u64,
@@ -697,7 +715,7 @@ impl Service for Bridge {
                         biased;
                         _ = lifecycle.cancelled() => return Err(ServiceError::internal("request cancelled")),
                         result = &mut receiver => {
-                            deliver_read(&guard.runtime, callback, "disconnect", Bytes::new());
+                            deliver_read(&guard.runtime, callback, "abandoned", Bytes::new());
                             break result;
                         },
                         result = body.next_chunk() => result,
@@ -721,7 +739,7 @@ impl Service for Bridge {
             // Early response abandons unread input; EggServe decides connection reuse.
             reads.close();
             while let Ok(callback) = reads.try_recv() {
-                deliver_read(&guard.runtime, callback, "disconnect", Bytes::new());
+                deliver_read(&guard.runtime, callback, "abandoned", Bytes::new());
             }
             drop(body);
             let response = response
@@ -769,12 +787,14 @@ impl Drop for NativeServer {
 }
 
 #[pyfunction]
+#[pyo3(signature = (dispatcher, host, port, max_tasks, websockets=true))]
 fn start_native(
     py: Python<'_>,
     dispatcher: Py<PyAny>,
     host: String,
     port: u16,
     max_tasks: usize,
+    websockets: bool,
 ) -> PyResult<NativeServer> {
     let ip = host
         .parse::<std::net::IpAddr>()
@@ -800,6 +820,7 @@ fn start_native(
                         .bind(SocketAddr::new(ip, port))
                         .max_connections(64)
                         .max_in_flight_requests(max_tasks)
+                        .max_active_tunnels(max_tasks)
                         .max_request_body_bytes(MAX_BUFFER as u64)
                         .handler_timeout(Duration::from_secs(10))
                         .response_write_timeout(Duration::from_secs(10))
@@ -814,6 +835,7 @@ fn start_native(
                         .start_with_service(Bridge {
                             dispatcher: Arc::new(dispatcher),
                             permits: Arc::new(Semaphore::new(max_tasks)),
+                            websockets,
                         })
                         .await
                         .map_err(|e| e.to_string())?;
@@ -850,6 +872,7 @@ fn start_native(
 #[pymodule(gil_used = false)]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Responder>()?;
+    m.add_class::<websocket::WebSocketResponder>()?;
     m.add_class::<NativeServer>()?;
     m.add_function(wrap_pyfunction!(start_native, m)?)?;
     Ok(())

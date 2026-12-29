@@ -1,0 +1,477 @@
+use super::*;
+use eggserve_primitives::header_block::HeaderBlock;
+use eggserve_server::tunnel::{TunnelCapability, TunnelIo, TunnelKind};
+use futures_util::{SinkExt, StreamExt};
+use tokio_tungstenite::tungstenite::{
+    handshake::derive_accept_key,
+    protocol::{frame::coding::CloseCode, CloseFrame, Role, WebSocketConfig},
+    Message,
+};
+use tokio_tungstenite::WebSocketStream;
+
+type Callback = Py<PyAny>;
+type Handshake = Result<Option<(HeaderBlock, Callback)>, ()>;
+type CloseInfo = Arc<Mutex<(u16, String)>>;
+
+struct WriteCommand {
+    message: Message,
+    callback: Callback,
+}
+
+#[pyclass]
+pub(super) struct WebSocketResponder {
+    handshake: Mutex<Option<oneshot::Sender<Handshake>>>,
+    writes: Mutex<Option<mpsc::Sender<WriteCommand>>>,
+    reads: Mutex<Option<mpsc::Sender<Callback>>>,
+    signal: Arc<Disconnect>,
+    close_info: CloseInfo,
+    permit: Mutex<Option<OwnedSemaphorePermit>>,
+    accept_key: String,
+    protocols: Vec<String>,
+}
+
+impl WebSocketResponder {
+    fn handshake(&self, result: Handshake) -> PyResult<()> {
+        self.handshake
+            .lock()
+            .map_err(|_| PyRuntimeError::new_err("handshake state"))?
+            .take()
+            .ok_or_else(|| PyRuntimeError::new_err("handshake already decided"))?
+            .send(result)
+            .map_err(|_| PyRuntimeError::new_err("handshake closed"))
+    }
+}
+
+fn value_error() -> PyErr {
+    PyValueError::new_err("invalid WebSocket event")
+}
+fn closed_error() -> PyErr {
+    PyRuntimeError::new_err("WebSocket closed")
+}
+
+#[pymethods]
+impl WebSocketResponder {
+    #[getter]
+    fn closed(&self) -> bool {
+        self.signal.cancelled()
+    }
+
+    fn register_disconnect(&self, callback: Callback) -> PyResult<bool> {
+        self.signal.register(callback)
+    }
+
+    fn close_info(&self) -> PyResult<(u16, String)> {
+        self.close_info
+            .lock()
+            .map(|v| v.clone())
+            .map_err(|_| closed_error())
+    }
+
+    fn accept(
+        &self,
+        subprotocol: Option<String>,
+        headers: Vec<(Vec<u8>, Vec<u8>)>,
+        callback: Callback,
+    ) -> PyResult<()> {
+        let mut block = HeaderBlock::new();
+        block
+            .push_bytes("sec-websocket-accept", self.accept_key.as_bytes().to_vec())
+            .map_err(|_| value_error())?;
+        if let Some(protocol) = subprotocol {
+            if !self.protocols.contains(&protocol) {
+                return Err(value_error());
+            }
+            block
+                .push_bytes("sec-websocket-protocol", protocol.into_bytes())
+                .map_err(|_| value_error())?;
+        }
+        let mut count = block.iter().count();
+        let mut size = block
+            .iter()
+            .map(|h| h.name.as_str().len() + h.value.as_bytes().len())
+            .sum::<usize>();
+        for (name, value) in headers {
+            let name = String::from_utf8(name).map_err(|_| value_error())?;
+            let lower = name.to_ascii_lowercase();
+            if name != lower
+                || lower.starts_with("sec-websocket-")
+                || matches!(
+                    lower.as_str(),
+                    "upgrade"
+                        | "connection"
+                        | "content-length"
+                        | "transfer-encoding"
+                        | "host"
+                        | "te"
+                        | "trailer"
+                        | "keep-alive"
+                        | "proxy-connection"
+                )
+            {
+                return Err(value_error());
+            }
+            count += 1;
+            size += name.len() + value.len();
+            if count > 32 || size > 8192 {
+                return Err(value_error());
+            }
+            block.push_bytes(name, value).map_err(|_| value_error())?;
+        }
+        self.handshake(Ok(Some((block, callback))))
+    }
+
+    fn deny(&self) -> PyResult<()> {
+        self.handshake(Ok(None))
+    }
+
+    fn request_read(&self, callback: Callback) -> PyResult<bool> {
+        if self.closed() {
+            return Ok(false);
+        }
+        let slot = self.reads.lock().map_err(|_| closed_error())?;
+        let Some(tx) = slot.as_ref() else {
+            return Ok(false);
+        };
+        match tx.try_send(callback) {
+            Ok(()) => Ok(true),
+            Err(mpsc::error::TrySendError::Closed(_)) => Ok(false),
+            Err(_) => Err(PyRuntimeError::new_err("WebSocket receive already pending")),
+        }
+    }
+
+    fn send_message(
+        &self,
+        kind: &str,
+        data: &Bound<'_, PyBytes>,
+        code: u16,
+        reason: String,
+        callback: Callback,
+    ) -> PyResult<()> {
+        if self.closed() {
+            return Err(closed_error());
+        }
+        let data = data.as_bytes();
+        if data.len() > MAX_BUFFER {
+            return Err(value_error());
+        }
+        let message = match kind {
+            "text" => Message::Text(std::str::from_utf8(data).map_err(|_| value_error())?.into()),
+            "bytes" => Message::Binary(Bytes::copy_from_slice(data)),
+            "close" => {
+                if !(matches!(code, 1000..=1003 | 1007..=1009 | 1011..=1014 | 3000..=4999))
+                    || reason.len() > 123
+                    || !data.is_empty()
+                {
+                    return Err(value_error());
+                }
+                Message::Close(Some(CloseFrame {
+                    code: CloseCode::from(code),
+                    reason: reason.into(),
+                }))
+            }
+            _ => return Err(value_error()),
+        };
+        let slot = self.writes.lock().map_err(|_| closed_error())?;
+        slot.as_ref()
+            .ok_or_else(closed_error)?
+            .try_send(WriteCommand { message, callback })
+            .map_err(|_| closed_error())
+    }
+
+    fn fail(&self) -> PyResult<()> {
+        if self.handshake.lock().map_err(|_| closed_error())?.is_some() {
+            self.handshake(Err(()))
+        } else {
+            self.writes.lock().map_err(|_| closed_error())?.take();
+            Ok(())
+        }
+    }
+
+    fn release_app(&self) -> PyResult<()> {
+        self.handshake.lock().map_err(|_| closed_error())?.take();
+        self.writes.lock().map_err(|_| closed_error())?.take();
+        self.reads.lock().map_err(|_| closed_error())?.take();
+        self.permit.lock().map_err(|_| closed_error())?.take();
+        Ok(())
+    }
+}
+
+fn token(s: &str) -> bool {
+    !s.is_empty()
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
+}
+
+fn handshake_fields(head: &RequestHead) -> Result<(String, Vec<String>), ServiceError> {
+    let bad = || ServiceError::rejected(400, "invalid WebSocket handshake");
+    if head.method().as_str() != "GET" || head.version().as_str() != "HTTP/1.1" {
+        return Err(bad());
+    }
+    let mut key = None;
+    let mut version = None;
+    let mut protocols = Vec::new();
+    for h in head.headers().iter() {
+        match h.name.as_str().to_ascii_lowercase().as_str() {
+            "sec-websocket-key" => {
+                let v = h.value.as_bytes();
+                if key.is_some()
+                    || data_encoding::BASE64
+                        .decode(v)
+                        .map_or(true, |b| b.len() != 16)
+                {
+                    return Err(bad());
+                }
+                key = Some(derive_accept_key(v));
+            }
+            "sec-websocket-version" => {
+                if version.is_some() || h.value.as_bytes() != b"13" {
+                    return Err(bad());
+                }
+                version = Some(());
+            }
+            "sec-websocket-protocol" => {
+                let value = std::str::from_utf8(h.value.as_bytes()).map_err(|_| bad())?;
+                for item in value.split(',').map(str::trim) {
+                    if !token(item) || protocols.iter().any(|p| p == item) || protocols.len() >= 64
+                    {
+                        return Err(bad());
+                    }
+                    protocols.push(item.to_owned());
+                }
+            }
+            "content-length" if h.value.as_bytes() != b"0" => return Err(bad()),
+            "transfer-encoding" => return Err(bad()),
+            _ => (),
+        }
+    }
+    if version.is_none() {
+        return Err(bad());
+    }
+    Ok((key.ok_or_else(bad)?, protocols))
+}
+
+pub(super) fn is_websocket(tunnel: &TunnelCapability) -> bool {
+    tunnel.request().kind() == TunnelKind::Http1Upgrade
+        && tunnel
+            .request()
+            .protocol()
+            .is_some_and(|p| p.as_str().eq_ignore_ascii_case("websocket"))
+}
+
+impl Bridge {
+    pub(super) async fn websocket(
+        &self,
+        request: Request,
+        capability: TunnelCapability,
+    ) -> Result<Response, ServiceError> {
+        let permit = Arc::clone(&self.permits)
+            .try_acquire_owned()
+            .map_err(|_| ServiceError::rejected(503, "application capacity"))?;
+        let (head, body, connection, lifecycle) = request.into_parts_with_lifecycle();
+        let (accept_key, protocols) = handshake_fields(&head)?;
+        drop(body);
+        let (sender, receiver) = oneshot::channel();
+        let (writes, write_rx) = mpsc::channel(1);
+        let (reads, read_rx) = mpsc::channel(1);
+        let signal = Arc::new(Disconnect::default());
+        let close_info = Arc::new(Mutex::new((1006, String::new())));
+        let info = Arc::clone(&close_info);
+        let guard = DisconnectGuard {
+            signal: Arc::clone(&signal),
+            runtime: tokio::runtime::Handle::current(),
+            armed: true,
+        };
+        let dispatcher = Arc::clone(&self.dispatcher);
+        let schedule = tokio::task::spawn_blocking(move || {
+            Python::attach(|py| -> PyResult<()> {
+                let scope = PyDict::new(py);
+                scope.set_item("type", "websocket")?;
+                scope.set_item("http_version", "1.1")?;
+                scope.set_item("raw_path", PyBytes::new(py, head.target().path_bytes()))?;
+                scope.set_item(
+                    "query_string",
+                    PyBytes::new(py, head.target().query_bytes().unwrap_or_default()),
+                )?;
+                scope.set_item("scheme", "ws")?;
+                scope.set_item("client", address(connection.remote_addr))?;
+                scope.set_item("server", address(connection.local_addr))?;
+                let headers = PyList::empty(py);
+                for entry in head.headers().iter() {
+                    headers.append((
+                        PyBytes::new(py, entry.name.as_str().to_ascii_lowercase().as_bytes()),
+                        PyBytes::new(py, entry.value.as_bytes()),
+                    ))?;
+                }
+                scope.set_item("headers", headers)?;
+                scope.set_item("subprotocols", protocols.clone())?;
+                let responder = Py::new(
+                    py,
+                    WebSocketResponder {
+                        handshake: Mutex::new(Some(sender)),
+                        writes: Mutex::new(Some(writes)),
+                        reads: Mutex::new(Some(reads)),
+                        signal,
+                        close_info: info,
+                        permit: Mutex::new(Some(permit)),
+                        accept_key,
+                        protocols,
+                    },
+                )?;
+                dispatcher.call1(py, (scope, responder))?;
+                Ok(())
+            })
+        });
+        tokio::select! {
+            _ = lifecycle.cancelled() => return Err(ServiceError::internal("request cancelled")),
+            result = schedule => result.map_err(|_| ServiceError::internal("dispatcher task failed"))?
+                .map_err(|_| ServiceError::internal("dispatcher unavailable"))?,
+        }
+        let result = tokio::select! {
+            _ = lifecycle.cancelled() => return Err(ServiceError::internal("request cancelled")),
+            result = receiver => result.map_err(|_| ServiceError::internal("application dropped handshake"))?,
+        };
+        match result {
+            Ok(Some((headers, ready))) => capability
+                .accept(headers, move |io| async move {
+                    run_socket(io, guard, close_info, write_rx, read_rx, ready).await;
+                })
+                .map_err(|_| ServiceError::internal("WebSocket handshake failed")),
+            Ok(None) => Err(ServiceError::rejected(403, "WebSocket denied")),
+            Err(()) => Err(ServiceError::internal("application failed")),
+        }
+    }
+}
+
+type SocketStream = WebSocketStream<TunnelIo>;
+type ReadHalf = futures_util::stream::SplitStream<SocketStream>;
+type WriteHalf = futures_util::stream::SplitSink<SocketStream, Message>;
+
+enum ReadEnd {
+    Peer(u16, String),
+    Invalid(u16),
+    Lost,
+}
+
+async fn read_socket(
+    socket: &mut ReadHalf,
+    reads: &mut mpsc::Receiver<Callback>,
+    runtime: &tokio::runtime::Handle,
+) -> ReadEnd {
+    let mut pending: Option<(&'static str, Bytes)> = None;
+    let mut callback = None;
+    let mut reads_open = true;
+    loop {
+        if callback.is_some() && pending.is_some() {
+            let (kind, data) = pending.take().unwrap();
+            deliver_read(runtime, callback.take().unwrap(), kind, data);
+        }
+        tokio::select! {
+            request = reads.recv(), if reads_open && callback.is_none() => match request {
+                Some(request) => callback = Some(request),
+                None => { reads_open = false; pending = None; },
+            },
+            message = socket.next(), if pending.is_none() => match message {
+                Some(Ok(Message::Text(text))) if reads_open => pending = Some(("text", Bytes::copy_from_slice(text.as_bytes()))),
+                Some(Ok(Message::Binary(data))) if reads_open => pending = Some(("bytes", data)),
+                Some(Ok(Message::Ping(_))) | Some(Ok(Message::Pong(_))) => (),
+                Some(Ok(Message::Close(frame))) => {
+                    let (code, reason) = frame.map(|f| (u16::from(f.code), f.reason.to_string()))
+                        .unwrap_or((1005, String::new()));
+                    return ReadEnd::Peer(code, reason);
+                }
+                Some(Ok(_)) => (),
+                Some(Err(error)) => {
+                    use tokio_tungstenite::tungstenite::Error;
+                    return match error {
+                        Error::Capacity(_) => ReadEnd::Invalid(1009),
+                        Error::Protocol(_) => ReadEnd::Invalid(1002),
+                        Error::Utf8(_) => ReadEnd::Invalid(1007),
+                        _ => ReadEnd::Lost,
+                    };
+                }
+                None => return ReadEnd::Lost,
+            },
+        }
+    }
+}
+
+async fn write_socket(
+    socket: &mut WriteHalf,
+    writes: &mut mpsc::Receiver<WriteCommand>,
+    runtime: &tokio::runtime::Handle,
+) -> bool {
+    while let Some(command) = writes.recv().await {
+        let closing = matches!(command.message, Message::Close(_));
+        let ok = matches!(
+            tokio::time::timeout(Duration::from_secs(10), socket.send(command.message)).await,
+            Ok(Ok(()))
+        );
+        deliver_read(
+            runtime,
+            command.callback,
+            if ok { "ok" } else { "disconnect" },
+            Bytes::new(),
+        );
+        if !ok || closing {
+            return ok && closing;
+        }
+    }
+    false
+}
+
+async fn run_socket(
+    io: TunnelIo,
+    guard: DisconnectGuard,
+    close_info: CloseInfo,
+    mut writes: mpsc::Receiver<WriteCommand>,
+    mut reads: mpsc::Receiver<Callback>,
+    ready: Callback,
+) {
+    let runtime = guard.runtime.clone();
+    let config = WebSocketConfig::default()
+        .read_buffer_size(16 * 1024)
+        .write_buffer_size(0)
+        .max_write_buffer_size(2 * MAX_BUFFER)
+        .max_message_size(Some(MAX_BUFFER))
+        .max_frame_size(Some(MAX_BUFFER))
+        .accept_unmasked_frames(false);
+    let socket = WebSocketStream::from_raw_socket(io, Role::Server, Some(config)).await;
+    let (mut sink, mut stream) = socket.split();
+    enqueue_callback(&runtime, ready);
+    let end = {
+        let reader = read_socket(&mut stream, &mut reads, &runtime);
+        tokio::pin!(reader);
+        tokio::select! {
+            end = &mut reader => end,
+            sent_close = write_socket(&mut sink, &mut writes, &runtime) => {
+                if sent_close {
+                    tokio::time::timeout(Duration::from_secs(1), reader).await.unwrap_or(ReadEnd::Lost)
+                } else {
+                    ReadEnd::Lost
+                }
+            }
+        }
+    };
+    let close = match end {
+        ReadEnd::Peer(code, reason) => {
+            let _ = tokio::time::timeout(Duration::from_secs(1), sink.flush()).await;
+            (code, reason)
+        }
+        ReadEnd::Invalid(code) => {
+            let _ = tokio::time::timeout(
+                Duration::from_secs(1),
+                sink.send(Message::Close(Some(CloseFrame {
+                    code: CloseCode::from(code),
+                    reason: "".into(),
+                }))),
+            )
+            .await;
+            (code, String::new())
+        }
+        ReadEnd::Lost => (1006, String::new()),
+    };
+    if let Ok(mut info) = close_info.lock() {
+        *info = close;
+    }
+    drop(guard);
+}

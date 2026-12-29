@@ -5,6 +5,7 @@ from urllib.parse import unquote_to_bytes
 
 from . import _native
 from ._lifespan import Lifespan, validate_timeout
+from ._websocket import run_websocket
 
 _MAX_BUFFER = 1024 * 1024
 _STREAM_CHUNK = 64 * 1024
@@ -18,6 +19,9 @@ class _HTTPDrainError(RuntimeError):
 
 class Server:
     """Serve ASGI applications on one asyncio loop and a loopback listener."""
+
+    _websockets = True
+    _defer_abandoned_receive = True
 
     def __init__(self, app, *, host="127.0.0.1", port=8000, max_tasks=16,
                  lifespan="auto", lifespan_timeout=10.0):
@@ -53,7 +57,7 @@ class Server:
         try:
             await self._start_lifespan()
             # Direct bind avoids orphaning native startup on cancellation.
-            self._server = _native.start_native(self._submit, self.host, self.port, self.max_tasks)
+            self._server = _native.start_native(self._submit, self.host, self.port, self.max_tasks, self._websockets)
         except BaseException:
             if self._lifespan is not None:
                 lifecycle, self._lifespan = self._lifespan, None
@@ -98,7 +102,10 @@ class Server:
             lambda: loop.call_soon_threadsafe(mark_disconnected)
         ) or responder.closed:
             return
-        task = self._loop.create_task(self._run(raw_scope, responder, disconnected, receive_done))
+        if raw_scope.get("type") == "websocket":
+            task = self._loop.create_task(run_websocket(self, raw_scope, responder, disconnected))
+        else:
+            task = self._loop.create_task(self._run(raw_scope, responder, disconnected, receive_done))
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
         return task
@@ -151,6 +158,8 @@ class Server:
                         self._loop.call_soon_threadsafe(settle, kind, data)
 
                     if not responder.request_read(notify):
+                        if self._defer_abandoned_receive:
+                            await receive_done.wait()
                         return {"type": "http.disconnect"}
                     pending_read = future
                 # asyncio.wait leaves the pending native read intact on cancellation.
@@ -161,6 +170,11 @@ class Server:
                         return {"type": "http.disconnect"}
                     kind, chunk = pending_read.result()
                     pending_read = None
+                    if kind == "abandoned":
+                        # Response commitment may abandon upload without closing the peer.
+                        if self._defer_abandoned_receive:
+                            await receive_done.wait()
+                        return {"type": "http.disconnect"}
                     if kind == "disconnect":
                         return {"type": "http.disconnect"}
                     request_delivered = kind == "eof"
