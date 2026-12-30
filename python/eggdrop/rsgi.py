@@ -9,6 +9,7 @@ import threading
 from urllib.parse import unquote_to_bytes
 
 from . import Server, ThreadedServer, _STREAM_CHUNK
+from ._listener import _UNSET
 from ._limits import validate_limits
 from ._threaded import _Worker
 from ._wsgi import _TOKEN
@@ -500,8 +501,8 @@ class RSGIServer(ThreadedServer):
     _websockets = True
     _http_duplex = False
 
-    def __init__(self, app, *, workers=1, app_factory=False, host="127.0.0.1",
-                 port=8000, max_tasks=16, lifecycle_timeout=10.0, limits=None):
+    def __init__(self, app, *, workers=1, app_factory=False, host=_UNSET,
+                 port=_UNSET, max_tasks=16, lifecycle_timeout=10.0, limits=None, listener=None):
         if app_factory:
             factory = app
         else:
@@ -510,7 +511,7 @@ class RSGIServer(ThreadedServer):
             factory = lambda: app
         super().__init__(factory, app_factory=True, workers=workers, host=host,
                          port=port, max_tasks=max_tasks, lifespan="off",
-                         lifespan_timeout=lifecycle_timeout, limits=limits)
+                         lifespan_timeout=lifecycle_timeout, limits=limits, listener=listener)
 
     def _create_worker(self, index):
         return _RSGIWorker(self, index)

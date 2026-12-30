@@ -4,7 +4,8 @@ import contextlib
 from urllib.parse import unquote_to_bytes
 
 from . import _native
-from ._native import AdmissionSnapshot
+from ._native import AdmissionSnapshot, PreboundListener
+from ._listener import _UNSET, resolve_listener
 from ._lifespan import Lifespan, validate_timeout
 from ._limits import Limits, validate_limits
 from ._websocket import run_websocket
@@ -23,8 +24,8 @@ class Server:
     _http_duplex = True
     _defer_abandoned_receive = True
 
-    def __init__(self, app, *, host="127.0.0.1", port=8000, max_tasks=16,
-                 lifespan="auto", lifespan_timeout=10.0, limits=None):
+    def __init__(self, app, *, host=_UNSET, port=_UNSET, max_tasks=16,
+                 lifespan="auto", lifespan_timeout=10.0, limits=None, listener=None):
         if not callable(app):
             raise TypeError("app must be callable")
         if lifespan not in ("auto", "on", "off"):
@@ -33,8 +34,8 @@ class Server:
         self.lifespan = lifespan
         self.lifespan_timeout = validate_timeout(lifespan_timeout)
         self.app = app
-        self.host = host
-        self.port = port
+        self.host, self.port = resolve_listener(host, port, listener)
+        self._listener = listener
         self.max_tasks = max_tasks
         self._loop = None
         self._server = None
@@ -70,7 +71,7 @@ class Server:
         try:
             await self._start_lifespan()
             # Direct bind avoids orphaning native startup on cancellation.
-            self._server = _native.start_native(self._submit, self.host, self.port, self.max_tasks, self._websockets, self._http_duplex, self.limits)
+            self._server = _native.start_native(self._submit, self.host, self.port, self.max_tasks, self._websockets, self._http_duplex, self.limits, self._listener)
         except BaseException:
             if self._lifespan is not None:
                 lifecycle, self._lifespan = self._lifespan, None

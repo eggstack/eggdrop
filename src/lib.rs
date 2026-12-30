@@ -1,10 +1,12 @@
 //! Bounded HTTP/1.1 application bridge.
 mod admission;
 mod limits;
+mod listener;
 mod websocket;
 
 use admission::{Admission, AdmissionSnapshot};
 use limits::RuntimeLimits;
+use listener::PreboundListener;
 
 use bytes::Bytes;
 use eggserve_primitives::canonical::{
@@ -880,7 +882,7 @@ impl Drop for NativeServer {
 }
 
 #[pyfunction]
-#[pyo3(signature = (dispatcher, host, port, max_tasks, websockets=true, http_duplex=None, limits=None))]
+#[pyo3(signature = (dispatcher, host, port, max_tasks, websockets=true, http_duplex=None, limits=None, listener=None))]
 fn start_native(
     py: Python<'_>,
     dispatcher: Py<PyAny>,
@@ -890,6 +892,7 @@ fn start_native(
     websockets: bool,
     http_duplex: Option<bool>,
     limits: Option<RuntimeLimits>,
+    listener: Option<PyRef<'_, PreboundListener>>,
 ) -> PyResult<NativeServer> {
     let ip = host
         .parse::<std::net::IpAddr>()
@@ -901,6 +904,9 @@ fn start_native(
     }
     let limits = limits.unwrap_or_default();
     limits.validate()?;
+    let listener = listener
+        .map(|listener| listener.take(SocketAddr::new(ip, port)))
+        .transpose()?;
     let admission = Arc::new(Admission::new(max_tasks));
     let bridge_admission = Arc::clone(&admission);
     let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(1);
@@ -933,8 +939,14 @@ fn start_native(
                         .graceful_shutdown_timeout(Duration::from_secs(3))
                         .build()
                         .map_err(|e| e.to_string())?;
-                    let handle = Server::builder()
-                        .runtime(cfg)
+                    let builder = Server::builder().runtime(cfg);
+                    let builder = match listener {
+                        Some(listener) => builder
+                            .from_std_listener(listener)
+                            .map_err(|e| e.to_string())?,
+                        None => builder,
+                    };
+                    let handle = builder
                         .build()
                         .map_err(|e| e.to_string())?
                         .start_with_service(Bridge {
@@ -980,6 +992,7 @@ fn start_native(
 #[pymodule(gil_used = false)]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<AdmissionSnapshot>()?;
+    m.add_class::<PreboundListener>()?;
     m.add_class::<Responder>()?;
     m.add_class::<websocket::WebSocketResponder>()?;
     m.add_class::<NativeServer>()?;

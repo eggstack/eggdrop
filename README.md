@@ -38,7 +38,9 @@ For framework examples, use Python 3.12 or newer and install `requirements-frame
 
 All four classes accept the same immutable `Limits` configuration for per-listener
 connection and resource ceilings. See the [configuration reference](docs/reference/configuration.md)
-and [runnable example](examples/limits_app.py).
+and [runnable example](examples/limits_app.py). The optional
+[`PreboundListener`](docs/reference/configuration.md#reserve-a-loopback-listener-before-startup)
+reserves a loopback socket before application startup.
 
 ## Documentation
 
