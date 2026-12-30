@@ -1,0 +1,12 @@
+[server]
+target = "examples.cli_apps:asgi"
+interface = "asgi"
+host = "127.0.0.1"
+port = 0
+lifespan = "off"
+max_tasks = 8
+
+[limits]
+max_connections = 32
+max_request_body_bytes = 262144
+handler_timeout = 5.0
