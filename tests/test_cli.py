@@ -338,3 +338,17 @@ class CLI(unittest.IsolatedAsyncioTestCase):
                         self.stop(p)
                         _, err = await asyncio.wait_for(p.communicate(), 10)
                         self.assertEqual((p.returncode, err), (0, b""))
+
+    async def test_runnable_toml_example(self):
+        examples = self.directory / "examples"
+        examples.mkdir()
+        source = Path(__file__).resolve().parents[1] / "examples"
+        shutil.copyfile(source / "cli_apps.py", examples / "cli_apps.py")
+        shutil.copyfile(source / "eggdrop.toml", examples / "eggdrop.toml")
+        async with self.child(["--config", "examples/eggdrop.toml"]) as p:
+            address = await self.ready(p, "asgi")
+            self.assertEqual(decode(await request(address, GET)), (200, b"hello from ASGI\n"))
+            if os.name != "nt":
+                self.stop(p)
+                _, err = await asyncio.wait_for(p.communicate(), 10)
+                self.assertEqual((p.returncode, err), (0, b""))
