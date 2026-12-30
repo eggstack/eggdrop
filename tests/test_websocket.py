@@ -11,6 +11,7 @@ import time
 import unittest
 
 from eggdrop import Server, ThreadedServer, WSGIServer
+from test_streaming import assert_pending_write_stalled, small_receive_window
 from test_wire import request
 
 KEY = b"dGhlIHNhbXBsZSBub25jZQ=="
@@ -223,18 +224,29 @@ class WebsocketTests(unittest.IsolatedAsyncioTestCase):
         started = asyncio.Event()
         peer_message = asyncio.Event()
         stopped = asyncio.Event()
-        sent = []
+        completed, pending = 0, None
         payload = b"x" * (1024 * 1024)
+
+        def sample():
+            return completed, pending
 
         async def app(scope, receive, send):
             await receive()
             await send({"type": "websocket.accept"})
 
             async def produce():
-                for _ in range(32):
-                    await send({"type": "websocket.send", "bytes": payload})
-                    sent.append(1)
+                nonlocal completed, pending
+                for attempt in range(1, 33):
+                    pending = attempt
                     started.set()
+                    try:
+                        await send({"type": "websocket.send", "bytes": payload})
+                    except BaseException:
+                        pending = None
+                        raise
+                    else:
+                        completed += 1
+                        pending = None
 
             async def consume():
                 event = await receive()
@@ -250,16 +262,21 @@ class WebsocketTests(unittest.IsolatedAsyncioTestCase):
                 stopped.set()
 
         async with Server(app, lifespan="off", port=0) as server:
-            r, w, head = await connect(server.address)
+            r, w = await small_receive_window(server.address)
             try:
+                w.write(HANDSHAKE)
+                await w.drain()
+                head = await asyncio.wait_for(r.readuntil(b"\r\n\r\n"), 3)
                 self.assertIn(b"101", head)
+                w.transport.pause_reading()
                 await asyncio.wait_for(started.wait(), 3)
-                await asyncio.sleep(0.2)
-                self.assertLess(len(sent), 32)
+                stalled = await assert_pending_write_stalled(self, sample, 32, stopped.is_set)
+                self.assertEqual(stalled[1], stalled[0] + 1)
                 w.write(frame(1, b"while-writing"))
                 await w.drain()
                 await asyncio.wait_for(peer_message.wait(), 3)
-                self.assertLess(len(sent), 32)
+                self.assertEqual(sample(), stalled)
+                self.assertFalse(stopped.is_set())
             finally:
                 w.transport.abort()
                 await w.wait_closed()
