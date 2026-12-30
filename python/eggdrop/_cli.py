@@ -79,7 +79,7 @@ def _apply_config(parser, args):
             if len(raw) > _MAX_CONFIG_BYTES:
                 parser.error("configuration file exceeds 64 KiB")
             config = tomllib.loads(raw.decode("utf-8"))
-        except (OSError, UnicodeError, tomllib.TOMLDecodeError, RecursionError):
+        except (OSError, ValueError, RecursionError):
             parser.error("cannot read configuration as UTF-8 TOML")
         if set(config) - {"server", "limits"}:
             parser.error("configuration permits only [server] and [limits] tables")
