@@ -145,6 +145,64 @@ class CLI(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn(b"Traceback", err)
         self.assertFalse(self.events.exists())
 
+    async def test_toml_config_all_adapters_and_cli_overrides(self):
+        config = self.directory / "eggdrop.toml"
+        cases = (
+            ("asgi", "asgi", 'lifespan = "on"\nmax_tasks = 2', [], "asgi"),
+            ("asgi-threaded", "asgi_factory",
+             'factory = true\nworkers = 2\nmax_tasks = 2\nlifespan = "on"', [], "asgi"),
+            ("wsgi", "wsgi", "workers = 2", [], "wsgi"),
+            ("rsgi", "apps.rsgi", "factory = true\nworkers = 1\nmax_tasks = 2",
+             ["--no-factory"], "rsgi"),
+        )
+        for interface, target, settings, flags, expected in cases:
+            with self.subTest(interface=interface):
+                config.write_text(
+                    f'[server]\ntarget = "fixture_app:{target}"\n'
+                    f'interface = "{interface}"\nport = 0\n{settings}\n'
+                    '[limits]\nmax_request_body_bytes = 1024\nmax_connections = 4\n',
+                    encoding="utf-8",
+                )
+                argv = ["--config", str(config), "--max-request-body-bytes", "256", *flags]
+                async with self.child(argv, console=interface in ("wsgi", "rsgi")) as p:
+                    address = await self.ready(p, interface)
+                    status, body = decode(await request(address, GET))
+                    self.assertEqual(status, 200)
+                    self.assert_gil(body, expected)
+                    self.assertEqual(decode(await request(address, POST_EXCESS))[0], 413)
+                    self.assertEqual(decode(await request(address, GET))[0], 200)
+                    self.stop(p)
+                    _, err = await asyncio.wait_for(p.communicate(), 12)
+                    self.assertEqual((p.returncode, err), (0, b""))
+
+    async def test_toml_invalid_config_does_not_import_application(self):
+        config = self.directory / "invalid.toml"
+        base = '[server]\ntarget = "fixture_app:asgi"\ninterface = "asgi"\n'
+        cases = (
+            (base + "unknown = 1\n", b"unknown configuration key"),
+            (base + 'host = "0.0.0.0"\n', b"loopback"),
+            (base + "port = true\n", b"invalid type"),
+            (base + "port = 65536\n", b"--port"),
+            (base + 'interface = "wsgi"\n', b"UTF-8 TOML"),
+            (base + 'lifespan = "invalid"\n', b"--lifespan"),
+            (base + '[limits]\nmax_connections = false\n', b"invalid type"),
+            (base + '[limits]\nhandler_timeout = nan\n', b"handler_timeout"),
+            (base + '[extra]\nvalue = 1\n', b"only [server] and [limits]"),
+            ("# " + "x" * 65536, b"exceeds 64 KiB"),
+        )
+        for content, expected in cases:
+            with self.subTest(expected=expected):
+                config.write_text(content, encoding="utf-8")
+                code, out, err = await self.result(["--config", str(config)])
+                self.assertEqual((code, out), (2, b""))
+                self.assertIn(expected, err)
+                self.assertNotIn(b"Traceback", err)
+        config.unlink()
+        code, out, err = await self.result(["--config", str(config)])
+        self.assertEqual((code, out), (2, b""))
+        self.assertIn(b"cannot read configuration", err)
+        self.assertFalse(self.events.exists())
+
     async def test_import_errors_and_failed_start_return_nonzero(self):
         for target in ("missing_fixture:app", "fixture_app:absent"):
             code, out, err = await self.result([target, "--interface", "asgi", "--port", "0"])
