@@ -82,14 +82,16 @@ python examples/websocket_app.py
 
 Connect to `ws://127.0.0.1:8000/socket`. The runnable example echoes text
 and binary messages. Ordinary HTTP requests still work on the same port.
-Both Server and ThreadedServer support WebSockets; WSGI and RSGI remain
-HTTP-only. The application must enforce its own Origin and authentication
+Both Server and ThreadedServer support ASGI WebSockets. RSGIServer supports
+RSGI 1.6 WebSockets; WSGI remains HTTP-only. The application must enforce its own Origin and authentication
 policy. Compression/extensions, custom HTTP denial-response extension,
 TLS and public service are not supported.
 
-Messages and frames are limited to 1 MiB each, handshake headers to
+By default messages and frames are limited to 1 MiB each, handshake headers to
 32 fields / 8 KiB including server-generated fields. Sends await bounded
 native write completion; receive and send can progress independently.
+Use `Limits(max_websocket_message_bytes=..., response_write_timeout=...)`
+to change the message/frame and application-write bounds within supported ranges.
 A slow peer or application applies backpressure. An idle peer disconnect
 wakes the application; if one unconsumed message is buffered, later wire
 events wait for demand or transport closure. Cancellation-resistant cleanup retains its admission

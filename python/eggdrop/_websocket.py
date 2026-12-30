@@ -2,9 +2,6 @@ import asyncio
 import contextlib
 from urllib.parse import unquote_to_bytes
 
-_MAX_MESSAGE = 1024 * 1024
-
-
 async def run_websocket(owner, raw_scope, responder, disconnected):
     if responder.closed:
         responder.release_app()
@@ -132,13 +129,13 @@ async def run_websocket(owner, raw_scope, responder, disconnected):
                 if isinstance(data, bytes) and text is None:
                     message_kind = "bytes"
                 elif isinstance(text, str) and data is None:
-                    if len(text) > _MAX_MESSAGE:
+                    if len(text) > owner.limits.max_websocket_message_bytes:
                         raise ValueError("WebSocket message exceeds limit")
                     data = text.encode("utf-8")
                     message_kind = "text"
                 else:
                     raise TypeError("exactly one of bytes or text is required")
-                if len(data) > _MAX_MESSAGE:
+                if len(data) > owner.limits.max_websocket_message_bytes:
                     raise ValueError("WebSocket message exceeds limit")
                 await write(message_kind, data)
             else:

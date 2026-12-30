@@ -10,7 +10,7 @@ import threading
 import time
 import unittest
 
-from eggdrop import Server, ThreadedServer, WSGIServer, RSGIServer
+from eggdrop import Server, ThreadedServer, WSGIServer
 from test_wire import request
 
 KEY = b"dGhlIHNhbXBsZSBub25jZQ=="
@@ -209,18 +209,15 @@ class WebsocketTests(unittest.IsolatedAsyncioTestCase):
         if sysconfig.get_config_var("Py_GIL_DISABLED"):
             self.assertFalse(sys._is_gil_enabled())
 
-    async def test_wsgi_rsgi_do_not_negotiate_websocket(self):
+    async def test_wsgi_does_not_negotiate_websocket(self):
         def wsgi(env, start):
             start("200 OK", [])
             return [b"HTTP"]
-        async def rsgi(scope, protocol):
-            protocol.response_bytes(200, [], b"HTTP")
-        for server in (WSGIServer(wsgi, port=0), RSGIServer(rsgi, port=0)):
-            async with server:
-                r, w, head = await connect(server.address)
-                self.assertNotIn(b"101 Switching Protocols", head)
-                w.close()
-                await w.wait_closed()
+        async with WSGIServer(wsgi, port=0) as server:
+            r, w, head = await connect(server.address)
+            self.assertNotIn(b"101 Switching Protocols", head)
+            w.close()
+            await w.wait_closed()
 
     async def test_concurrent_receive_while_write_backpressured(self):
         started = asyncio.Event()

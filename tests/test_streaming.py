@@ -22,6 +22,61 @@ async def read_chunk(reader):
     return b""
 
 
+async def small_receive_window(address):
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 8192)
+        sock.setblocking(False)
+        await asyncio.get_running_loop().sock_connect(sock, address)
+        return await asyncio.open_connection(sock=sock, limit=4096)
+    except BaseException:
+        sock.close()
+        raise
+
+
+async def assert_stalled(test, sample, total, finished):
+    # Socket buffers and scheduling differ across platforms. Observe a
+    # sustained plateau instead of assuming the first sample has stalled.
+    loop = asyncio.get_running_loop()
+    stalled = sample()
+    unchanged_since = loop.time()
+    async with asyncio.timeout(5):
+        while loop.time() - unchanged_since < 0.75:
+            await asyncio.sleep(0.05)
+            current = sample()
+            test.assertLess(current, total)
+            test.assertFalse(finished())
+            if current != stalled:
+                stalled = current
+                unchanged_since = loop.time()
+    test.assertEqual(sample(), stalled)
+    test.assertGreater(stalled, 0)
+    test.assertLess(stalled, total)
+    test.assertFalse(finished())
+
+
+async def assert_pending_write_stalled(test, sample, total, finished):
+    # A small receive window may stall the first complete message.
+    loop = asyncio.get_running_loop()
+    plateau = None
+    unchanged_since = loop.time()
+    async with asyncio.timeout(5):
+        while True:
+            current = sample()
+            completed, pending = current
+            test.assertLess(completed, total)
+            test.assertFalse(finished())
+            if pending != completed + 1:
+                plateau = None
+            elif current != plateau:
+                plateau = current
+                unchanged_since = loop.time()
+            elif loop.time() - unchanged_since >= 0.75:
+                test.assertEqual(sample(), plateau)
+                return plateau
+            await asyncio.sleep(0.05)
+
+
 class StreamTest(unittest.IsolatedAsyncioTestCase):
     async def test_first_chunk_arrives_before_app_return_and_large_body(self):
         release = asyncio.Event()
@@ -111,29 +166,14 @@ class StreamTest(unittest.IsolatedAsyncioTestCase):
                 await send({"type": "http.response.body", "body": b"ok"})
 
         async with Server(app, lifespan="off", port=0, max_tasks=1) as server:
-            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            try:
-                sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 8192)
-                sock.setblocking(False)
-                await asyncio.get_running_loop().sock_connect(sock, server.address)
-                reader, writer = await asyncio.open_connection(sock=sock, limit=4096)
-            except BaseException:
-                sock.close()
-                raise
+            reader, writer = await small_receive_window(server.address)
             try:
                 try:
                     writer.transport.pause_reading()
                     writer.write(GET.replace(b"GET / ", b"GET /slow "))
                     await writer.drain()
                     await asyncio.wait_for(started.wait(), 3)
-                    # A real stalled reader leaves the producer blocked well before
-                    # the total. The event loop remains runnable during the wait.
-                    await asyncio.sleep(0.3)
-                    self.assertLess(sent, total)
-                    stalled = sent
-                    await asyncio.sleep(0.2)
-                    self.assertEqual(sent, stalled)
-                    self.assertFalse(stopped.is_set())
+                    await assert_stalled(self, lambda: sent, total, cleaning.is_set)
                 finally:
                     writer.transport.abort()
                 await asyncio.wait_for(cleaning.wait(), 5)

@@ -8,7 +8,8 @@ import threading
 from urllib.parse import unquote_to_bytes
 from wsgiref.util import is_hop_by_hop
 
-from . import Server, _MAX_HEADERS, _MAX_HEADER_BYTES, _STREAM_CHUNK
+from . import Server, _STREAM_CHUNK
+from ._limits import validate_limits
 
 _TOKEN = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+\Z", re.ASCII)
 _STATUS = re.compile(r"[2-5][0-9]{2} [^\x00-\x1f\x7f]+\Z", re.ASCII)
@@ -192,7 +193,8 @@ def _environ(scope, bridge, receive, multithread):
 
 
 class _Response:
-    def __init__(self, bridge, send, method):
+    def __init__(self, bridge, send, method, limits):
+        self.limits = limits
         self.method = method
         self.bridge = bridge
         self.send = send
@@ -227,7 +229,7 @@ class _Response:
                     known_length = int(value)
                 pair = (name.lower().encode("ascii"), value.encode("latin-1"))
                 total += len(pair[0]) + len(pair[1])
-                if len(headers) >= _MAX_HEADERS or total > _MAX_HEADER_BYTES:
+                if len(headers) >= self.limits.max_response_header_fields or total > self.limits.max_response_header_bytes:
                     raise ValueError("response headers exceed limit")
                 headers.append(pair)
             self.status, self.headers = int(status[:3]), headers
@@ -278,19 +280,21 @@ class WSGIServer(Server):
     isolation for force-stop; shutdown reports the inherited bounded error.
     """
     _websockets = False
+    _http_duplex = False
     _defer_abandoned_receive = False
 
-    def __init__(self, app, *, host="127.0.0.1", port=8000, workers=8):
+    def __init__(self, app, *, host="127.0.0.1", port=8000, workers=8, limits=None):
         if not callable(app):
             raise TypeError("app must be callable")
         if type(workers) is not int or not 1 <= workers <= 32:
             raise ValueError("workers must be an integer in 1..32")
+        limits = validate_limits(limits)
         self.wsgi_app = app
         self.workers = workers
         self._executor = concurrent.futures.ThreadPoolExecutor(
             max_workers=workers, thread_name_prefix="eggdrop-wsgi"
         )
-        super().__init__(self._invoke_wsgi, host=host, port=port, max_tasks=workers, lifespan="off")
+        super().__init__(self._invoke_wsgi, host=host, port=port, max_tasks=workers, lifespan="off", limits=limits)
 
     async def start(self):
         try:
@@ -309,7 +313,7 @@ class WSGIServer(Server):
     def _execute(self, scope, bridge, receive, send):
         try:
             env = _environ(scope, bridge, receive, self.workers > 1)
-            response = _Response(bridge, send, scope["method"])
+            response = _Response(bridge, send, scope["method"], self.limits)
             iterable = self.wsgi_app(env, response.start_response)
             try:
                 for chunk in iterable:

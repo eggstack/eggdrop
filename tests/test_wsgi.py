@@ -11,7 +11,7 @@ from wsgiref.validate import validator
 
 from eggdrop import WSGIServer
 from test_wire import request
-from test_streaming import read_chunk
+from test_streaming import read_chunk, small_receive_window, assert_stalled
 
 GET = b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
 
@@ -343,6 +343,7 @@ class WSGITest(unittest.IsolatedAsyncioTestCase):
         loop = asyncio.get_running_loop()
         started, closed = asyncio.Event(), asyncio.Event()
         count = 0
+        count_lock = threading.Lock()
         limit = 512
         def app(env, start):
             nonlocal count
@@ -353,22 +354,23 @@ class WSGITest(unittest.IsolatedAsyncioTestCase):
             try:
                 for _ in range(limit):
                     yield b"x" * 65536
-                    count += 1
+                    with count_lock:
+                        count += 1
                     loop.call_soon_threadsafe(started.set)
             finally:
                 loop.call_soon_threadsafe(closed.set)
         async with WSGIServer(app, port=0, workers=1) as server:
-            reader, writer = await asyncio.open_connection(*server.address, limit=4096)
+            reader, writer = await small_receive_window(server.address)
             try:
                 writer.transport.pause_reading()
                 writer.write(GET)
                 await writer.drain()
                 await asyncio.wait_for(started.wait(), 3)
-                await asyncio.sleep(0.3)
-                stalled = count
-                self.assertLess(stalled, limit)
-                await asyncio.sleep(0.2)
-                self.assertEqual(count, stalled)
+                def sample():
+                    with count_lock:
+                        return count
+                await assert_stalled(self, sample, limit, closed.is_set)
+                self.assertEqual(decode(await request(server.address, GET))[0], 503)
             finally:
                 writer.transport.abort()
             await asyncio.wait_for(closed.wait(), 5)

@@ -1,0 +1,282 @@
+"""Installed module and console entry point, real child process and sockets."""
+import asyncio
+from contextlib import asynccontextmanager
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import sys
+import sysconfig
+import tempfile
+import unittest
+
+from eggdrop import _native
+from test_examples import decode
+from test_wire import request
+
+GET = b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+POST_EXCESS = (b"POST / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n"
+               b"Content-Length: 257\r\n\r\n")
+FIXTURE = Path(__file__).with_name("cli_fixture_app.py")
+READY = re.compile(rb"EggDrop listening on http://127\.0\.0\.1:(\d+) \(([^)]+)\)")
+
+
+class CLI(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.directory = Path(self.tmp.name)
+        shutil.copyfile(FIXTURE, self.directory / "fixture_app.py")
+        self.events = self.directory / "events"
+        self.stop_file = self.directory / "stop"
+        self.release = self.directory / "release"
+        self.env = os.environ.copy()
+        self.env.pop("PYTHONPATH", None)
+        self.env.update(EGGDROP_TEST_EVENTS=str(self.events),
+                        EGGDROP_TEST_STOP=str(self.stop_file),
+                        EGGDROP_TEST_RELEASE=str(self.release))
+        self.module = [sys.executable, "-m", "eggdrop"]
+        script = "eggdrop.exe" if os.name == "nt" else "eggdrop"
+        self.console = [str(Path(sysconfig.get_path("scripts")) / script)]
+
+    async def launch(self, args, *, console=False):
+        return await asyncio.create_subprocess_exec(
+            *(self.console if console else self.module), *args,
+            cwd=self.directory, env=self.env, stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+
+    async def result(self, args, *, console=False):
+        p = await self.launch(args, console=console)
+        try:
+            out, err = await asyncio.wait_for(p.communicate(), 10)
+            return p.returncode, out, err
+        finally:
+            if p.returncode is None:
+                p.kill()
+                await p.wait()
+
+    @asynccontextmanager
+    async def child(self, args, *, console=False):
+        self.stop_file.unlink(missing_ok=True)
+        self.release.unlink(missing_ok=True)
+        self.events.unlink(missing_ok=True)
+        p = await self.launch(args, console=console)
+        try:
+            yield p
+        finally:
+            self.release.touch()
+            if p.returncode is None:
+                try:
+                    p.kill()
+                except ProcessLookupError:
+                    pass
+                await asyncio.wait_for(p.wait(), 5)
+
+    async def ready(self, process, interface):
+        async with asyncio.timeout(12):
+            while line := await process.stdout.readline():
+                if match := READY.fullmatch(line.strip()):
+                    self.assertEqual(match[2].decode(), interface)
+                    return ("127.0.0.1", int(match[1]))
+        stderr = await process.stderr.read()
+        self.fail(f"child stopped before readiness: {stderr!r}")
+
+    def stop(self, process, *, interrupt=False):
+        if os.name == "nt":
+            self.stop_file.touch()
+        else:
+            process.send_signal(signal.SIGINT if interrupt else signal.SIGTERM)
+
+    def read_events(self):
+        return self.events.read_text(encoding="utf-8").splitlines() if self.events.exists() else []
+
+    async def wait_event(self, event):
+        async with asyncio.timeout(10):
+            while event not in self.read_events():
+                await asyncio.sleep(0.05)
+
+    def assert_gil(self, payload, interface):
+        report = json.loads(payload)
+        free_threaded = bool(sysconfig.get_config_var("Py_GIL_DISABLED"))
+        self.assertEqual(report, {
+            "interface": interface,
+            "free_threaded": free_threaded,
+            "gil_at_import": not free_threaded,
+            "gil_at_request": not free_threaded,
+        })
+
+    async def test_help_console_and_version(self):
+        for console in (False, True):
+            code, out, err = await self.result(["--help"], console=console)
+            self.assertEqual((code, err), (0, b""))
+            for token in (b"MODULE:ATTRIBUTE", b"asgi-threaded", b"--max-websocket-message-bytes",
+                          b"--lifecycle-timeout", b"--factory", b"--max-connections",
+                          b"--header-read-timeout"):
+                self.assertIn(token, out)
+            code, out, err = await self.result(["--version"], console=console)
+            self.assertEqual((code, err), (0, b""))
+            self.assertTrue(out.startswith(b"eggdrop "))
+
+    async def test_invalid_options_do_not_import_application(self):
+        cases = [
+            (["fixture_app:asgi"], b"--interface"),
+            (["fixture_app:asgi", "--interface", "asgi", "--host", "0.0.0.0"], b"loopback"),
+            (["fixture_app:asgi", "--interface", "asgi", "--host", "::1%lo"], b"loopback"),
+            (["fixture_app:asgi", "--interface", "asgi", "--port", "65536"], b"--port"),
+            (["fixture_app:asgi", "--interface", "asgi", "--workers", "2"], b"--workers"),
+            (["fixture_app:asgi", "--interface", "asgi-threaded", "--max-tasks", "1"], b"--workers"),
+            (["fixture_app:wsgi", "--interface", "wsgi", "--factory"], b"--factory"),
+            (["fixture_app:wsgi", "--interface", "wsgi", "--max-tasks", "2"], b"--max-tasks"),
+            (["fixture_app:wsgi", "--interface", "wsgi", "--lifespan", "off"], b"lifespan"),
+            (["fixture_app:apps.rsgi", "--interface", "rsgi", "--lifespan-timeout", "2"], b"lifespan"),
+            (["fixture_app:asgi", "--interface", "asgi", "--lifecycle-timeout", "2"], b"lifecycle"),
+            (["fixture_app:asgi", "--interface", "asgi", "--handler-timeout", "nan"], b"handler_timeout"),
+            (["fixture_app:asgi", "--interface", "asgi", "--max-connections", "0"], b"max_connections"),
+            (["fixture_app:", "--interface", "asgi"], b"MODULE:ATTRIBUTE"),
+        ]
+        for argv, diagnostic in cases:
+            with self.subTest(argv=argv):
+                code, out, err = await self.result(argv)
+                self.assertEqual((code, out), (2, b""))
+                self.assertIn(diagnostic, err)
+                self.assertNotIn(b"Traceback", err)
+        self.assertFalse(self.events.exists())
+
+    async def test_import_errors_and_failed_start_return_nonzero(self):
+        for target in ("missing_fixture:app", "fixture_app:absent"):
+            code, out, err = await self.result([target, "--interface", "asgi", "--port", "0"])
+            self.assertEqual((code, out), (1, b""))
+            self.assertIn(b"cannot load application", err)
+        code, out, err = await self.result(
+            ["fixture_app:start_failure", "--interface", "asgi", "--lifespan", "on", "--port", "0"]
+        )
+        self.assertEqual((code, out), (1, b""))
+        self.assertIn(b"fixture startup failure", err)
+        self.assertNotIn(b"listening", out)
+
+    async def test_all_adapters_real_server_and_gil(self):
+        cases = [
+            ("asgi", "fixture_app:asgi", ["--lifespan", "on", "--max-tasks", "2"], "asgi",
+             {"asgi-start": 1, "asgi-stop": 1}, False),
+            ("asgi-threaded", "fixture_app:asgi_factory",
+             ["--factory", "--workers", "2", "--max-tasks", "2", "--lifespan", "on"], "asgi",
+             {"asgi-factory": 2, "asgi-start": 2, "asgi-stop": 2}, True),
+            ("rsgi", "fixture_app:rsgi_factory",
+             ["--factory", "--workers", "2", "--max-tasks", "2", "--lifecycle-timeout", "2"], "rsgi",
+             {"rsgi-factory": 2, "rsgi-start": 2, "rsgi-stop": 2}, False),
+            ("rsgi", "fixture_app:apps.rsgi", ["--workers", "1"], "rsgi",
+             {"rsgi-start": 1, "rsgi-stop": 1}, True),
+            ("wsgi", "fixture_app:wsgi", ["--workers", "2"], "wsgi", {}, True),
+        ]
+        for interface, target, extra, expected, stamps, console in cases:
+            with self.subTest(interface=interface, console=console):
+                argv = [target, "--interface", interface, "--port", "0",
+                        "--max-connections", "4", "--max-request-body-bytes", "256",
+                        "--max-request-header-fields", "16", "--max-request-header-bytes", "2048",
+                        "--max-buffered-response-bytes", "256", "--max-response-header-fields", "8",
+                        "--max-response-header-bytes", "1024", "--max-websocket-message-bytes", "256",
+                        "--header-read-timeout", "3", "--body-read-timeout", "3",
+                        "--handler-timeout", "3", "--response-write-timeout", "3", *extra]
+                async with self.child(argv, console=console) as p:
+                    address = await self.ready(p, interface)
+                    status, body = decode(await request(address, GET))
+                    self.assertEqual(status, 200)
+                    self.assert_gil(body, expected)
+                    self.assertEqual(decode(await request(address, POST_EXCESS))[0], 413)
+                    self.assertEqual(decode(await request(address, GET))[0], 200)
+                    self.stop(p, interrupt=interface in ("asgi", "wsgi"))
+                    out, err = await asyncio.wait_for(p.communicate(), 12)
+                    self.assertEqual((p.returncode, err), (0, b""))
+                    self.assertNotIn(b"listening", out)
+                events = self.read_events()
+                for event, expected_count in stamps.items():
+                    self.assertEqual(events.count(event), expected_count, events)
+
+    async def test_signal_while_starting_cancels_without_readiness(self):
+        argv = ["fixture_app:delayed_start", "--interface", "asgi", "--port", "0",
+                "--lifespan", "on", "--lifespan-timeout", "10"]
+        async with self.child(argv) as p:
+            await self.wait_event("startup-wait")
+            self.stop(p)
+            out, err = await asyncio.wait_for(p.communicate(), 8)
+            self.assertEqual((p.returncode, out, err), (0, b"", b""))
+        self.assertIn("startup-cancelled", self.read_events())
+
+    async def test_shutdown_failure_propagates_nonzero(self):
+        argv = ["fixture_app:stop_failure", "--interface", "asgi", "--port", "0", "--lifespan", "on"]
+        async with self.child(argv) as p:
+            address = await self.ready(p, "asgi")
+            self.assertEqual(decode(await request(address, GET))[0], 200)
+            self.stop(p)
+            _, err = await asyncio.wait_for(p.communicate(), 10)
+            self.assertEqual(p.returncode, 1)
+            self.assertIn(b"shutdown failed", err)
+            self.assertIn(b"fixture shutdown failure", err)
+
+    async def test_unexpected_lifespan_exit_stops_listener_and_surfaces_failure(self):
+        argv = ["fixture_app:unexpected_lifespan_exit", "--interface", "asgi", "--port", "0",
+                "--lifespan", "on"]
+        async with self.child(argv) as p:
+            address = await self.ready(p, "asgi")
+            self.assertEqual(decode(await request(address, GET))[0], 200)
+            _, err = await asyncio.wait_for(p.communicate(), 10)
+            self.assertEqual(p.returncode, 1)
+            self.assertRegex(err, rb"shutdown failed|server shut down unexpectedly")
+
+    async def test_noncooperative_wsgi_reports_failure_before_worker_can_exit(self):
+        argv = ["fixture_app:uncooperative_wsgi", "--interface", "wsgi", "--port", "0",
+                "--workers", "1"]
+        async with self.child(argv) as p:
+            address = await self.ready(p, "wsgi")
+            request_task = asyncio.create_task(request(address, GET.replace(b"/ ", b"/hold ")))
+            try:
+                await self.wait_event("worker-wait")
+                self.stop(p)
+                async with asyncio.timeout(12):
+                    while line := await p.stderr.readline():
+                        if b"shutdown failed; application work may still be running" in line:
+                            break
+                    else:
+                        self.fail("shutdown failure was not reported")
+                self.assertNotIn("worker-return", self.read_events())
+                self.assertIsNone(p.returncode)
+                self.release.touch()
+                _, _ = await asyncio.wait_for(p.communicate(), 10)
+                self.assertEqual(p.returncode, 1)
+                self.assertIn("worker-return", self.read_events())
+            finally:
+                self.release.touch()
+                request_task.cancel()
+                await asyncio.gather(request_task, return_exceptions=True)
+
+    async def test_native_finished_status(self):
+        native = _native.start_native(lambda *_: None, "127.0.0.1", 0, 1)
+        try:
+            self.assertFalse(native.finished)
+        finally:
+            await asyncio.to_thread(native.shutdown)
+        self.assertTrue(native.finished)
+
+    async def test_runnable_cli_examples(self):
+        examples = self.directory / "examples"
+        examples.mkdir()
+        shutil.copyfile(Path(__file__).resolve().parents[1] / "examples" / "cli_apps.py",
+                        examples / "cli_apps.py")
+        for interface, target, extra, body in (
+            ("asgi", "asgi", ["--lifespan", "off"], b"hello from ASGI\n"),
+            ("asgi-threaded", "asgi_factory", ["--factory", "--lifespan", "off"], b"hello from ASGI\n"),
+            ("wsgi", "wsgi", [], b"hello from WSGI\n"),
+            ("rsgi", "rsgi", [], b"hello from RSGI\n"),
+        ):
+            with self.subTest(interface=interface):
+                async with self.child([f"examples.cli_apps:{target}", "--interface", interface,
+                                       "--port", "0", *extra]) as p:
+                    address = await self.ready(p, interface)
+                    self.assertEqual(decode(await request(address, GET)), (200, body))
+                    if os.name != "nt":
+                        self.stop(p)
+                        _, err = await asyncio.wait_for(p.communicate(), 10)
+                        self.assertEqual((p.returncode, err), (0, b""))

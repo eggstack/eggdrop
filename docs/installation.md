@@ -23,6 +23,9 @@ Install the wheel produced in `dist/` using its filename, or on POSIX `python -m
 python -c "from eggdrop import Server, ThreadedServer, WSGIServer, RSGIServer; print('EggDrop installed')"
 ```
 
+The installed `eggdrop --help` and `python -m eggdrop --help` commands are equivalent.
+See the [CLI guide](guides/cli.md) for foreground serving.
+
 ## Free-threaded Python
 
 Create the environment with a free-threaded CPython interpreter, such as `python3.14t -m venv .venv-ft`, or the corresponding interpreter path on Windows. Activate it, then repeat the wheel build with that environment's Python and use a separate output directory. The extension module supports free threading; a compatible application and dependencies are also required.

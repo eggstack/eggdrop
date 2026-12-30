@@ -15,7 +15,7 @@ from contextlib import asynccontextmanager
 from eggdrop import RSGIServer
 from eggdrop.rsgi import ProtocolError, ProtocolClosed
 from test_examples import decode
-from test_streaming import read_chunk
+from test_streaming import read_chunk, small_receive_window, assert_stalled
 from test_wire import request
 
 GET = b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
@@ -59,7 +59,7 @@ async def portable_app(scope, protocol):
 
 
 @asynccontextmanager
-async def reference_server(app):
+async def reference_server(app, *, websockets=False):
     from granian.server.embed import Server
     from granian.constants import Interfaces, HTTPModes
 
@@ -67,7 +67,7 @@ async def reference_server(app):
         reservation.bind(("127.0.0.1", 0))
         port = reservation.getsockname()[1]
     server = Server(app, address="127.0.0.1", port=port, interface=Interfaces.RSGI,
-                    http=HTTPModes.http1, websockets=False, log_enabled=False)
+                    http=HTTPModes.http1, websockets=websockets, log_enabled=False)
     task = asyncio.create_task(server.serve())
     try:
         async with asyncio.timeout(10):
@@ -306,19 +306,17 @@ class RSGITest(unittest.IsolatedAsyncioTestCase):
             finally:
                 control.call_soon_threadsafe(cleaned.set)
         async with RSGIServer(app, port=0, max_tasks=1) as server:
-            reader, writer = await asyncio.open_connection(*server.address, limit=4096)
+            reader, writer = await small_receive_window(server.address)
             try:
                 writer.transport.pause_reading()
                 writer.write(GET)
                 await writer.drain()
                 await asyncio.wait_for(entered.wait(), 3)
-                await asyncio.sleep(0.3)
-                with lock:
-                    stalled = sent
-                self.assertLess(stalled, 512)
-                await asyncio.sleep(0.2)
-                with lock:
-                    self.assertEqual(sent, stalled)
+                def sample():
+                    with lock:
+                        return sent
+                await assert_stalled(self, sample, 512, cleaned.is_set)
+                self.assertEqual(decode(await request(server.address, GET))[0], 503)
             finally:
                 writer.transport.abort()
             await asyncio.wait_for(cleaned.wait(), 5)

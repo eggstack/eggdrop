@@ -1,6 +1,6 @@
 # Configuration reference
 
-All four classes are exported by `eggdrop`. Constructors accept keyword-only settings after the application callable.
+All four classes are exported by `eggdrop`. The [command-line server](../guides/cli.md) exposes the same listener settings as flags. Constructors accept keyword-only settings after the application callable.
 
 | Option | `Server` | `ThreadedServer` | `WSGIServer` |
 |---|---|---|---|
@@ -11,17 +11,73 @@ All four classes are exported by `eggdrop`. Constructors accept keyword-only set
 | `app_factory` | N/A | False | N/A |
 | `lifespan` | `"auto"` | `"auto"` | not applicable |
 | `lifespan_timeout` | 10.0 s | 10.0 s | not applicable |
+| `limits` | `Limits()` | same | same |
 
 Only numeric loopback IPs are accepted. Use `port=0` to allocate a port automatically. Lifespan options are auto, on and off; timeouts must be positive finite numbers.
 
 ## RSGI settings
 
-`RSGIServer(app, workers=1, app_factory=False, host="127.0.0.1", port=8000, max_tasks=16, lifecycle_timeout=10.0)`
+`RSGIServer(app, workers=1, app_factory=False, host="127.0.0.1", port=8000, max_tasks=16, lifecycle_timeout=10.0, limits=None)`
 uses the same global admission bounds as ThreadedServer. Each worker owns its asyncio
 loop. `lifecycle_timeout` sets a startup-wait budget; synchronous lifecycle hooks
 are cooperative, not force-stoppable. See [RSGI](../guides/rsgi.md).
 
-The runtime currently sets a fixed 64 connection cap, 10-second handler and response-write timeouts, 3-second native graceful shutdown timeout and bounded body/header buffers. ASGI upgraded connections share the same global app admission limit and have a 1 MiB WebSocket frame/message limit. These are internal limits, not exposed constructor tuning options.
+## Per-listener resource limits
+
+Pass an immutable `eggdrop.Limits` instance to any of the four server
+constructors. Omitting it preserves the defaults. Every value is validated
+before startup and checked again by the native bridge; all workers share the
+same per-listener limits. This does not create a queue or an extra worker pool.
+
+```python
+from eggdrop import Limits, ThreadedServer
+
+limits = Limits(max_connections=32, max_request_body_bytes=256 * 1024,
+                max_websocket_message_bytes=128 * 1024,
+                handler_timeout=5.0, response_write_timeout=5.0)
+server = ThreadedServer(app, workers=2, max_tasks=16, limits=limits)
+```
+
+| Limits field | Default | Allowed range |
+|---|---:|---:|
+| `max_connections` | 64 | 1–256 |
+| `max_request_body_bytes` | 1 MiB | 1 byte–1 MiB |
+| `max_request_header_fields` | 100 | 1–100 |
+| `max_request_header_bytes` | 32 KiB | 1–32 KiB |
+| `max_buffered_response_bytes` | 1 MiB | 1 byte–1 MiB |
+| `max_response_header_fields` | 100 | 1–100 |
+| `max_response_header_bytes` | 32 KiB | 1 byte–32 KiB |
+| `max_websocket_message_bytes` | 1 MiB | 128 bytes–1 MiB |
+| `header_read_timeout` | 10 s | 0.05–60 s |
+| `body_read_timeout` | 30 s | 0.05–60 s |
+| `handler_timeout` | 10 s | 0.05–60 s |
+| `response_write_timeout` | 10 s | 0.05–60 s |
+
+Counts and sizes require integers; timeouts require finite numeric seconds.
+Booleans are not numbers for this API. Request/response byte ceilings can
+be lowered, not raised beyond the existing bounded implementation. The
+connection cap may be increased up to 256. Native connection saturation
+closes new sockets; it does not queue them in application memory. App
+admission remains `max_tasks` (ASGI/RSGI) or `workers` (WSGI); it is
+independent of the connection cap and holds until application cleanup.
+Request body deadlines bound total consumption time. The handler timeout
+bounds native precommit invocation, not the entire lifetime of a streaming
+response or accepted WebSocket. The response-write timeout is the HTTP
+transport no-progress deadline and the maximum duration of a WebSocket
+application-message write. The WebSocket size limit applies to both an
+incoming frame and a reassembled message, and to outgoing application
+messages. The minimum allows control-frame payloads within the limit.
+
+The response header limits apply to application HTTP response headers, not
+runtime-added fields or WebSocket upgrade headers. The buffered response
+limit does not cap the total length of streaming or file responses. The
+native 64 KiB stream chunk size, four-chunk queue, 8 KiB/32-field WebSocket
+handshake ceiling, 1-second close-frame grace, 60-second HTTP connection
+lifetime ceiling and 3-second native graceful shutdown timer remain fixed.
+The application cleanup and lifespan budgets are separate and do not
+force-stop Python work.
+
+See [limits](limits.md) and [the runnable limits example](../../examples/limits_app.py).
 
 ## Lifecycle
 

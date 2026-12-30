@@ -6,6 +6,7 @@ import ipaddress
 import threading
 
 from . import Server, _native
+from ._limits import validate_limits
 from ._lifespan import Lifespan, validate_timeout
 
 
@@ -48,7 +49,8 @@ class _Worker:
             config = self.supervisor
             app = config.app() if config.app_factory else config.app
             owner = self.owner = Server(
-                app, lifespan=config.lifespan, lifespan_timeout=config.lifespan_timeout
+                app, lifespan=config.lifespan, lifespan_timeout=config.lifespan_timeout,
+                limits=config.limits
             )
             owner._loop = asyncio.get_running_loop()
             await owner._start_lifespan()
@@ -137,9 +139,10 @@ class ThreadedServer:
     """
 
     _websockets = True
+    _http_duplex = True
 
     def __init__(self, app, *, workers=2, app_factory=False, host="127.0.0.1",
-                 port=8000, max_tasks=16, lifespan="auto", lifespan_timeout=10.0):
+                 port=8000, max_tasks=16, lifespan="auto", lifespan_timeout=10.0, limits=None):
         if not callable(app):
             raise TypeError("app must be callable")
         if type(max_tasks) is not int or not 1 <= max_tasks <= 256:
@@ -152,6 +155,7 @@ class ThreadedServer:
             raise ValueError("host must be a numeric loopback address")
         if type(port) is not int or not 0 <= port <= 65535:
             raise ValueError("port must be between 0 and 65535")
+        self._limits = validate_limits(limits)
         self.app = app
         self.app_factory = bool(app_factory)
         self.workers = workers
@@ -169,6 +173,10 @@ class ThreadedServer:
         self._closing = False
         self._failed = False
         self._shutdown_task = None
+
+    @property
+    def limits(self):
+        return self._limits
 
     @property
     def address(self):
@@ -208,7 +216,7 @@ class ThreadedServer:
                 if self._failed:
                     raise RuntimeError("worker lifespan exited during startup")
             self._server = _native.start_native(
-                self._submit, self.host, self.port, self.max_tasks, self._websockets
+                self._submit, self.host, self.port, self.max_tasks, self._websockets, self._http_duplex, self.limits
             )
             with self._lock:
                 if self._failed:
