@@ -1,7 +1,9 @@
 //! Bounded HTTP/1.1 application bridge.
+mod admission;
 mod limits;
 mod websocket;
 
+use admission::{Admission, AdmissionSnapshot};
 use limits::RuntimeLimits;
 
 use bytes::Bytes;
@@ -22,7 +24,7 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::thread::JoinHandle;
 use std::time::Duration;
-use tokio::sync::{mpsc, oneshot, Notify, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{mpsc, oneshot, Notify, OwnedSemaphorePermit};
 
 const MAX_HEADER_FIELDS: usize = 100;
 const MAX_HEADER_BYTES: usize = 32 * 1024;
@@ -628,7 +630,7 @@ impl Responder {
 
 struct Bridge {
     dispatcher: Arc<Py<PyAny>>,
-    permits: Arc<Semaphore>,
+    admission: Arc<Admission>,
     websockets: bool,
     http_duplex: bool,
     limits: RuntimeLimits,
@@ -709,9 +711,7 @@ impl Service for Bridge {
 
     fn call(&self, request: Request) -> ServiceFuture<'_> {
         Box::pin(async move {
-            let permit = Arc::clone(&self.permits)
-                .try_acquire_owned()
-                .map_err(|_| ServiceError::rejected(503, "application capacity"))?;
+            let permit = self.admission.acquire_http()?;
             let (head, body, connection, lifecycle) = request.into_parts_with_lifecycle();
             let (read_requests, reads) = mpsc::channel(1);
             let dispatcher = Arc::clone(&self.dispatcher);
@@ -832,6 +832,7 @@ impl Service for Bridge {
 #[pyclass]
 struct NativeServer {
     control: eggserve_server::ServerControl,
+    admission: Arc<Admission>,
     thread: Mutex<Option<JoinHandle<Result<(), String>>>>,
 }
 
@@ -841,6 +842,11 @@ impl NativeServer {
     fn address(&self) -> (String, u16) {
         let a = self.control.local_addr();
         (a.ip().to_string(), a.port())
+    }
+
+    #[getter]
+    fn admission(&self) -> AdmissionSnapshot {
+        self.admission.snapshot()
     }
 
     #[getter]
@@ -895,6 +901,8 @@ fn start_native(
     }
     let limits = limits.unwrap_or_default();
     limits.validate()?;
+    let admission = Arc::new(Admission::new(max_tasks));
+    let bridge_admission = Arc::clone(&admission);
     let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(1);
     let thread = std::thread::Builder::new()
         .name("eggdrop-io".into())
@@ -931,7 +939,7 @@ fn start_native(
                         .map_err(|e| e.to_string())?
                         .start_with_service(Bridge {
                             dispatcher: Arc::new(dispatcher),
-                            permits: Arc::new(Semaphore::new(max_tasks)),
+                            admission: bridge_admission,
                             websockets,
                             http_duplex: http_duplex.unwrap_or(websockets),
                             limits,
@@ -955,6 +963,7 @@ fn start_native(
     match py.detach(move || ready_rx.recv()) {
         Ok(Ok(control)) => Ok(NativeServer {
             control,
+            admission,
             thread: Mutex::new(Some(thread)),
         }),
         Ok(Err(error)) => {
@@ -970,6 +979,7 @@ fn start_native(
 
 #[pymodule(gil_used = false)]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<AdmissionSnapshot>()?;
     m.add_class::<Responder>()?;
     m.add_class::<websocket::WebSocketResponder>()?;
     m.add_class::<NativeServer>()?;

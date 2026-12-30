@@ -286,9 +286,7 @@ impl Bridge {
         request: Request,
         capability: TunnelCapability,
     ) -> Result<Response, ServiceError> {
-        let permit = Arc::clone(&self.permits)
-            .try_acquire_owned()
-            .map_err(|_| ServiceError::rejected(503, "application capacity"))?;
+        let permit = self.admission.acquire_websocket()?;
         let (head, body, connection, lifecycle) = request.into_parts_with_lifecycle();
         let (accept_key, protocols) = handshake_fields(&head)?;
         drop(body);

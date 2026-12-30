@@ -144,7 +144,11 @@ class RSGIWebSocketTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(await read_frame(r), (8, payload))
                 await asyncio.wait_for(received.wait(), 3)
                 self.assertEqual(records, [(WebsocketMessageType.close, None), "closed"])
+                held = server.admission
+                self.assertEqual((held.capacity, held.available, held.owned,
+                                  held.websocket_admitted, held.http_admitted), (1, 0, 1, 1, 0))
                 self.assertIn(b"503", await request(server.address, GET))
+                self.assertEqual(server.admission.http_rejected, 1)
                 r2, w2, denied = await connect(server.address)
                 self.assertIn(b"503", denied)
                 w2.close()
@@ -154,9 +158,11 @@ class RSGIWebSocketTests(unittest.IsolatedAsyncioTestCase):
                 w.close()
                 await w.wait_closed()
             async with asyncio.timeout(5):
-                while b"503" in await request(server.address, GET):
+                while server.admission.owned:
                     await asyncio.sleep(.02)
+            self.assertEqual(server.admission.available, 1)
             self.assertIn(b"ready", await request(server.address, GET))
+            self.assertEqual(server.admission.http_admitted, 1)
 
     async def test_cancelled_read_retains_demand_and_rejects_overlap(self):
         async def app(scope, protocol):

@@ -4,6 +4,7 @@ import contextlib
 from urllib.parse import unquote_to_bytes
 
 from . import _native
+from ._native import AdmissionSnapshot
 from ._lifespan import Lifespan, validate_timeout
 from ._limits import Limits, validate_limits
 from ._websocket import run_websocket
@@ -46,6 +47,14 @@ class Server:
     @property
     def limits(self):
         return self._limits
+
+    @property
+    def admission(self) -> AdmissionSnapshot:
+        """Return a read-only snapshot of local application admission."""
+        native = self._server
+        if native is None:
+            raise RuntimeError("server not started")
+        return native.admission
 
     @property
     def address(self):

@@ -179,6 +179,14 @@ class ThreadedServer:
         return self._limits
 
     @property
+    def admission(self) -> _native.AdmissionSnapshot:
+        """Return a read-only snapshot of local application admission."""
+        native = self._server
+        if native is None:
+            raise RuntimeError("server not started")
+        return native.admission
+
+    @property
     def address(self):
         if self._server is None:
             raise RuntimeError("server not started")

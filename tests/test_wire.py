@@ -189,13 +189,18 @@ class WireTest(unittest.IsolatedAsyncioTestCase):
                 try:
                     await asyncio.wait_for(cleaning.wait(), 5)
                     self.assertEqual(disconnect_events, [{"type": "http.disconnect"}])
+                    held = s.admission
+                    self.assertEqual((held.owned, held.http_admitted, held.http_rejected),
+                                     (1, 1, 0))
                     refused = await request(s.address, b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
                     self.assertIn(b"503", refused)
+                    self.assertEqual(s.admission.http_rejected, 1)
                 finally:
                     release.set()
                 await asyncio.wait_for(finished.wait(), 3)
                 # Wait for the owner task (including its finalizer) to finish.
                 await asyncio.wait_for(asyncio.gather(*tuple(s._tasks)), 3)
+                self.assertEqual((s.admission.available, s.admission.owned), (1, 0))
                 reply = await request(s.address, b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
                 self.assertIn(b"200", reply)
 
