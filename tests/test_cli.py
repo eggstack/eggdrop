@@ -199,6 +199,7 @@ class CLI(unittest.IsolatedAsyncioTestCase):
             (base + "unknown = 1\n", b"unknown configuration key"),
             (base + 'host = "0.0.0.0"\n', b"loopback"),
             (base + "port = true\n", b"invalid type"),
+            (base + "ready_json = 1\n", b"invalid type"),
             (base + "port = 65536\n", b"--port"),
             (base + 'interface = "wsgi"\n', b"UTF-8 TOML"),
             (base + 'lifespan = "invalid"\n', b"--lifespan"),
