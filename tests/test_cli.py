@@ -431,9 +431,11 @@ class CLI(unittest.IsolatedAsyncioTestCase):
                 events = self.read_events()
                 self.assertEqual(events.count("drain-return"), 2, events)
                 if stop_event:
-                    last_return = max(i for i, event in enumerate(events) if event == "drain-return")
-                    first_stop = events.index(stop_event)
-                    self.assertLess(last_return, first_stop, events)
+                    for index, event in enumerate(events):
+                        if event.startswith("drain-return-thread:"):
+                            owner = event.split(":", 1)[1]
+                            stop_index = events.index(f"{stop_event}-thread:{owner}")
+                            self.assertLess(index, stop_index, events)
 
     async def test_noncooperative_wsgi_reports_failure_before_worker_can_exit(self):
         argv = ["fixture_app:uncooperative_wsgi", "--interface", "wsgi", "--port", "0",
