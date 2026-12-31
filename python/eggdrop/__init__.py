@@ -8,6 +8,7 @@ from ._native import AdmissionSnapshot, PreboundListener
 from ._listener import _UNSET, resolve_listener
 from ._lifespan import Lifespan, validate_timeout
 from ._limits import Limits, validate_limits
+from ._proxy import ProxyPolicy, proxy_dispatch, validate_proxy_policy
 from ._shutdown import validate_grace_timeout, wait_for_grace
 from ._websocket import run_websocket
 
@@ -27,11 +28,12 @@ class Server:
 
     def __init__(self, app, *, host=_UNSET, port=_UNSET, max_tasks=16,
                  lifespan="auto", lifespan_timeout=10.0, limits=None, listener=None,
-                 graceful_shutdown_timeout=0):
+                 graceful_shutdown_timeout=0, proxy_policy=None):
         if not callable(app):
             raise TypeError("app must be callable")
         if lifespan not in ("auto", "on", "off"):
             raise ValueError("lifespan must be auto, on or off")
+        self._proxy_policy = validate_proxy_policy(proxy_policy)
         self._limits = validate_limits(limits)
         self._graceful_shutdown_timeout = validate_grace_timeout(graceful_shutdown_timeout)
         self._grace_deadline = None
@@ -79,7 +81,7 @@ class Server:
         try:
             await self._start_lifespan()
             # Direct bind avoids orphaning native startup on cancellation.
-            self._server = _native.start_native(self._submit, self.host, self.port, self.max_tasks, self._websockets, self._http_duplex, self.limits, self._listener)
+            self._server = _native.start_native(proxy_dispatch(self._proxy_policy, self._submit), self.host, self.port, self.max_tasks, self._websockets, self._http_duplex, self.limits, self._listener)
         except BaseException:
             if self._lifespan is not None:
                 lifecycle, self._lifespan = self._lifespan, None

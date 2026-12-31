@@ -11,6 +11,7 @@ from wsgiref.util import is_hop_by_hop
 from . import Server, _STREAM_CHUNK
 from ._listener import _UNSET, resolve_listener
 from ._limits import validate_limits
+from ._proxy import validate_proxy_policy
 from ._shutdown import validate_grace_timeout
 
 _TOKEN = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+\Z", re.ASCII)
@@ -286,11 +287,12 @@ class WSGIServer(Server):
     _defer_abandoned_receive = False
 
     def __init__(self, app, *, host=_UNSET, port=_UNSET, workers=8, limits=None, listener=None,
-                 graceful_shutdown_timeout=0):
+                 graceful_shutdown_timeout=0, proxy_policy=None):
         if not callable(app):
             raise TypeError("app must be callable")
         if type(workers) is not int or not 1 <= workers <= 32:
             raise ValueError("workers must be an integer in 1..32")
+        proxy_policy = validate_proxy_policy(proxy_policy)
         limits = validate_limits(limits)
         graceful_shutdown_timeout = validate_grace_timeout(graceful_shutdown_timeout)
         resolve_listener(host, port, listener)
@@ -299,7 +301,7 @@ class WSGIServer(Server):
         self._executor = concurrent.futures.ThreadPoolExecutor(
             max_workers=workers, thread_name_prefix="eggdrop-wsgi"
         )
-        super().__init__(self._invoke_wsgi, host=host, port=port, max_tasks=workers, lifespan="off", limits=limits, listener=listener, graceful_shutdown_timeout=graceful_shutdown_timeout)
+        super().__init__(self._invoke_wsgi, host=host, port=port, max_tasks=workers, lifespan="off", limits=limits, listener=listener, graceful_shutdown_timeout=graceful_shutdown_timeout, proxy_policy=proxy_policy)
 
     async def start(self):
         try:

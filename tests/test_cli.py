@@ -162,6 +162,43 @@ class CLI(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn(b"Traceback", err)
         self.assertFalse(self.events.exists())
 
+    async def test_proxy_cli_configuration_before_import_and_real_backend(self):
+        token = "12" * 32
+        base = ["fixture_app:asgi", "--interface", "asgi", "--port", "0"]
+        invalid = [
+            ["--proxy-peer", "127.0.0.1"],
+            ["--proxy-token-env", "EGGDROP_TEST_PROXY_TOKEN"],
+            ["--proxy-peer", "127.0.0.1", "--proxy-token-env", "EGGDROP_TEST_PROXY_MISSING"],
+            ["--proxy-peer", "0.0.0.0", "--proxy-token-env", "EGGDROP_TEST_PROXY_TOKEN"],
+        ]
+        self.env["EGGDROP_TEST_PROXY_TOKEN"] = token
+        self.env.pop("EGGDROP_TEST_PROXY_MISSING", None)
+        for flags in invalid:
+            code, out, err = await self.result(base + flags)
+            self.assertEqual((code, out), (2, b""))
+            self.assertNotIn(token.encode(), err)
+        self.assertFalse(self.events.exists())
+
+        config = self.directory / "proxy.toml"
+        config.write_text('[server]\ntarget = "fixture_app:asgi"\ninterface = "asgi"\n'
+                          'port = 0\nproxy_peer = "127.0.0.1"\n'
+                          'proxy_token_env = "EGGDROP_TEST_PROXY_TOKEN"\n',
+                          encoding="utf-8")
+        async with self.child(["--config", str(config)]) as process:
+            address = await self.ready(process, "asgi")
+            self.assertEqual(decode(await request(address, GET))[0], 403)
+            headers = (b"X-EggDrop-Proxy-Token: " + token.encode() +
+                       b"\r\nX-Forwarded-For: 192.0.2.1\r\nX-Forwarded-Proto: https"
+                       b"\r\nX-EggDrop-Client-Port: 1234\r\n\r\n")
+            wire = GET[:-2] + headers
+            status, payload = decode(await request(address, wire))
+            self.assertEqual(status, 200)
+            self.assert_gil(payload, "asgi")
+            self.stop(process)
+            out, err = await asyncio.wait_for(process.communicate(), 12)
+            self.assertEqual(process.returncode, 0)
+            self.assertNotIn(token.encode(), out + err)
+
     async def test_toml_config_all_adapters_and_cli_overrides(self):
         config = self.directory / "eggdrop.toml"
         cases = (
