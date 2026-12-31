@@ -21,6 +21,7 @@ class Gate:
         self.active = 0
         self.cleaning = 0
         self.peak = 0
+        self.faults = 0
 
     def enter(self):
         if sysconfig.get_config_var("Py_GIL_DISABLED"):
@@ -30,6 +31,11 @@ class Gate:
             self.peak = max(self.peak, self.active)
             if self.active == 2:
                 self.started.set()
+
+    def fault(self):
+        with self.lock:
+            self.faults += 1
+        raise ValueError("synthetic-private-fault")
 
     def enter_cleanup(self):
         with self.lock:
@@ -57,6 +63,9 @@ def servers(gate):
         gate.enter()
         hold = scope["path"] == "/hold"
         try:
+            if scope["path"] == "/fault":
+                assert await asyncio.to_thread(gate.respond.wait, 8)
+                gate.fault()
             if hold:
                 assert await asyncio.to_thread(gate.respond.wait, 8)
             await send({"type": "http.response.start", "status": 200,
@@ -73,6 +82,9 @@ def servers(gate):
         gate.enter()
         hold = scope.path == "/hold"
         try:
+            if scope.path == "/fault":
+                assert await asyncio.to_thread(gate.respond.wait, 8)
+                gate.fault()
             if hold:
                 assert await asyncio.to_thread(gate.respond.wait, 8)
             protocol.response_bytes(200, [("content-length", "2")], b"ok")
@@ -97,6 +109,12 @@ def servers(gate):
     def wsgi(env, start):
         env["wsgi.input"].read()
         gate.enter()
+        if env["PATH_INFO"] == "/fault":
+            try:
+                assert gate.respond.wait(8)
+                gate.fault()
+            finally:
+                gate.leave()
         start("200 OK", [("Content-Length", "2")])
         if env["PATH_INFO"] == "/hold":
             return HoldBody()
@@ -197,4 +215,45 @@ class BoundedPressure(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual((recovery.websocket_admitted,
                                           recovery.websocket_rejected), (0, 0))
                     self.assertEqual((initial.http_admitted, initial.http_rejected), (0, 0))
+                    self.assertEqual((gate.active, gate.peak), (0, 2))
+
+    async def test_repeated_concurrent_faults_and_recovery_all_adapters(self):
+        gate = Gate()
+        fault = GET.replace(b"/ ", b"/fault ")
+        for server in servers(gate):
+            with self.subTest(adapter=type(server).__name__):
+                gate.reset()
+                gate.peak = 0
+                gate.faults = 0
+                async with server:
+                    initial = server.admission
+                    self.assertEqual((initial.capacity, initial.owned), (2, 0))
+                    for wave in range(6):
+                        gate.reset()
+                        tasks = [asyncio.create_task(request(server.address, fault))
+                                 for _ in range(2)]
+                        try:
+                            self.assertTrue(await asyncio.to_thread(gate.started.wait, 3))
+                            held = server.admission
+                            self.assertEqual((held.owned, held.available, held.http_admitted),
+                                             (2, 0, wave * 3 + 2))
+                        finally:
+                            gate.respond.set()
+                            replies = await asyncio.wait_for(
+                                asyncio.gather(*tasks, return_exceptions=True), 5)
+                        for wire in replies:
+                            self.assertIsInstance(wire, bytes)
+                            self.assertEqual(decode(wire)[0], 500)
+                            self.assertNotIn(b"synthetic-private-fault", wire)
+                        await drained(server)
+                        self.assertEqual(gate.faults, (wave + 1) * 2)
+                        self.assertEqual(decode(await asyncio.wait_for(
+                            request(server.address, GET), 3)), (200, b"ok"))
+                        await drained(server)
+                        recovery = server.admission
+                        self.assertEqual((recovery.owned, recovery.available), (0, 2))
+                        self.assertEqual((recovery.http_admitted, recovery.http_rejected,
+                                          recovery.websocket_admitted, recovery.websocket_rejected),
+                                         ((wave + 1) * 3, 0, 0, 0))
+                    self.assertEqual((initial.owned, initial.http_admitted), (0, 0))
                     self.assertEqual((gate.active, gate.peak), (0, 2))
