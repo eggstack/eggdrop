@@ -713,7 +713,7 @@ impl Service for Bridge {
 
     fn call(&self, request: Request) -> ServiceFuture<'_> {
         Box::pin(async move {
-            let permit = self.admission.acquire_http()?;
+            let (permit, _dispatch) = self.admission.acquire_http()?;
             let (head, body, connection, lifecycle) = request.into_parts_with_lifecycle();
             let (read_requests, reads) = mpsc::channel(1);
             let dispatcher = Arc::clone(&self.dispatcher);
@@ -849,6 +849,15 @@ impl NativeServer {
     #[getter]
     fn admission(&self) -> AdmissionSnapshot {
         self.admission.snapshot()
+    }
+
+    fn seal_admission(&self) {
+        self.admission.seal();
+    }
+
+    #[getter]
+    fn application_drained(&self) -> bool {
+        self.admission.drained()
     }
 
     #[getter]

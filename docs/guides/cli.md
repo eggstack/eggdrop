@@ -73,7 +73,7 @@ eggdrop --config examples/eggdrop.toml --port 8001
 The optional file is at most 64 KiB. It accepts only the `[server]` and
 `[limits]` tables. Server keys are `target`, `interface`, `factory`,
 `host`, `port`, `workers`, `max_tasks`, `lifespan`,
-`lifespan_timeout`, `lifecycle_timeout` and `ready_json`. Limits use the same names
+`lifespan_timeout`, `lifecycle_timeout`, `graceful_shutdown_timeout` and `ready_json`. Limits use the same names
 as the Python API. Unknown keys, invalid types and malformed files are
 errors. Explicit command-line arguments override file values, including
 `--no-factory` to disable a configured factory. Omitted settings retain
@@ -138,6 +138,20 @@ will finish successfully: an uncommitted request can be canceled and its
 connection closed or ended with an error. Application cleanup still owns
 its slot until the application returns, before that worker's lifecycle
 shutdown completes.
+
+To opt into a bounded pre-cancellation application drain, run:
+
+```sh
+eggdrop --config examples/eggdrop.toml --graceful-shutdown-timeout 5
+````
+
+The same finite 0–60 second setting is available as
+`graceful_shutdown_timeout = 5` in `[server]`. The default is 0. While draining,
+new application work is refused (HTTP 503) but the loopback listener can still
+accept sockets. Previously admitted HTTP and WebSocket work may finish within
+the grace, subject to the normal deadlines; native cancellation and the separate
+cleanup budgets take over when the grace expires. It does not guarantee that
+all bytes reached the peer or force-stop an uncooperative application.
 
 An orderly stop returns exit code 0. Invalid command-line configuration
 returns 2; import, startup, unexpected runtime shutdown or cleanup errors

@@ -446,6 +446,52 @@ class CLI(unittest.IsolatedAsyncioTestCase):
                             stop_index = events.index(f"{stop_event}-thread:{owner}")
                             self.assertLess(index, stop_index, events)
 
+    async def test_opt_in_graceful_signal_all_adapters(self):
+        cases = (
+            ("asgi", "fixture_app:asgi", ["--lifespan", "on", "--max-tasks", "2"], "asgi"),
+            ("asgi-threaded", "fixture_app:asgi_factory",
+             ["--factory", "--lifespan", "on", "--workers", "2", "--max-tasks", "2"], "asgi"),
+            ("rsgi", "fixture_app:rsgi_factory",
+             ["--factory", "--workers", "2", "--max-tasks", "2"], "rsgi"),
+            ("wsgi", "fixture_app:wsgi", ["--workers", "2"], "wsgi"),
+        )
+        for interface, target, extra, expected in cases:
+            with self.subTest(interface=interface):
+                argv = [target, "--interface", interface, "--port", "0",
+                        "--ready-json", "--graceful-shutdown-timeout", "5", *extra]
+                async with self.child(argv) as p:
+                    address = await self.ready_json(p)
+                    held = asyncio.create_task(request(address, GET.replace(b"/ ", b"/drain ")))
+                    try:
+                        await self.wait_event("drain-enter")
+                        self.stop(p, interrupt=interface in ("asgi", "wsgi"))
+                        async with asyncio.timeout(3):
+                            while decode(await request(address, GET))[0] != 503:
+                                self.assertFalse(held.done())
+                                await asyncio.sleep(0.02)
+                        self.assertFalse(held.done())
+                        self.release.touch()
+                        status, body = decode(await asyncio.wait_for(held, 3))
+                        self.assertEqual(status, 200)
+                        self.assert_gil(body, expected)
+                        _, err = await asyncio.wait_for(p.communicate(), 12)
+                        self.assertEqual((p.returncode, err), (0, b""))
+                        self.assertIn("drain-return", self.read_events())
+                    finally:
+                        self.release.touch()
+                        await asyncio.gather(held, return_exceptions=True)
+
+    async def test_grace_config_validation_before_import(self):
+        for value in ("-1", "61", "nan", "inf"):
+            with self.subTest(value=value):
+                code, _, err = await self.result([
+                    "fixture_app:asgi", "--interface", "asgi",
+                    "--graceful-shutdown-timeout", value,
+                ])
+                self.assertEqual(code, 2)
+                self.assertIn(b"graceful_shutdown_timeout", err)
+                self.assertFalse(self.events.exists())
+
     async def test_noncooperative_wsgi_reports_failure_before_worker_can_exit(self):
         argv = ["fixture_app:uncooperative_wsgi", "--interface", "wsgi", "--port", "0",
                 "--workers", "1"]

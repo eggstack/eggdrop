@@ -9,6 +9,7 @@ from . import Server, _native
 from ._limits import validate_limits
 from ._listener import _UNSET, resolve_listener
 from ._lifespan import Lifespan, validate_timeout
+from ._shutdown import validate_grace_timeout, wait_for_grace
 
 
 class _Worker:
@@ -144,7 +145,7 @@ class ThreadedServer:
 
     def __init__(self, app, *, workers=2, app_factory=False, host=_UNSET,
                  port=_UNSET, max_tasks=16, lifespan="auto", lifespan_timeout=10.0,
-                 limits=None, listener=None):
+                 limits=None, listener=None, graceful_shutdown_timeout=0):
         if not callable(app):
             raise TypeError("app must be callable")
         if type(max_tasks) is not int or not 1 <= max_tasks <= 256:
@@ -159,6 +160,8 @@ class ThreadedServer:
         if type(port) is not int or not 0 <= port <= 65535:
             raise ValueError("port must be between 0 and 65535")
         self._limits = validate_limits(limits)
+        self._graceful_shutdown_timeout = validate_grace_timeout(graceful_shutdown_timeout)
+        self._grace_deadline = None
         self.app = app
         self.app_factory = bool(app_factory)
         self.workers = workers
@@ -177,6 +180,10 @@ class ThreadedServer:
         self._closing = False
         self._failed = False
         self._shutdown_task = None
+
+    @property
+    def graceful_shutdown_timeout(self):
+        return self._graceful_shutdown_timeout
 
     @property
     def limits(self):
@@ -287,12 +294,24 @@ class ThreadedServer:
                     worker.load -= 1
         self._reject(responder)
 
-    def _begin_shutdown(self):
+    def _is_closing(self):
         with self._lock:
-            self._closing = True
-        if self._shutdown_task is None or (
+            return self._closing
+
+    def _begin_shutdown(self, *, graceful=False):
+        needs_task = self._shutdown_task is None or (
             self._shutdown_task.done() and any(w.thread.is_alive() for w in self._workers)
-        ):
+        )
+        with self._lock:
+            if not graceful:
+                self._closing = True
+            elif needs_task:
+                if not self._closing and self._server is not None and self.graceful_shutdown_timeout:
+                    self._server.seal_admission()
+                    self._grace_deadline = self._loop.time() + self.graceful_shutdown_timeout
+                else:
+                    self._closing = True
+        if needs_task:
             self._shutdown_task = self._loop.create_task(self._shutdown())
             self._shutdown_task.add_done_callback(Lifespan._observe)
 
@@ -300,6 +319,10 @@ class ThreadedServer:
         error = None
         try:
             if self._server is not None:
+                if self._grace_deadline is not None:
+                    await wait_for_grace(self._server, self._grace_deadline, self._is_closing)
+                with self._lock:
+                    self._closing = True
                 await asyncio.to_thread(self._server.shutdown)
         except Exception as exc:
             error = exc
@@ -321,7 +344,7 @@ class ThreadedServer:
             raise RuntimeError("shutdown must use the startup loop")
         if self._starting:
             raise RuntimeError("startup in progress; cancel start first")
-        self._begin_shutdown()
+        self._begin_shutdown(graceful=True)
         await asyncio.shield(self._shutdown_task)
 
     async def __aenter__(self):

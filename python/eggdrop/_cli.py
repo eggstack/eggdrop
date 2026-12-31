@@ -14,6 +14,7 @@ import sys
 import tomllib
 
 from . import Limits, RSGIServer, Server, ThreadedServer, WSGIServer
+from ._shutdown import validate_grace_timeout
 
 
 _LIMIT_HELP = {
@@ -56,6 +57,8 @@ def _parser():
     parser.add_argument("--lifespan", choices=("auto", "on", "off"), help="ASGI lifespan mode (default: auto)")
     parser.add_argument("--lifespan-timeout", type=float, help="ASGI lifespan timeout (default: 10 s)")
     parser.add_argument("--lifecycle-timeout", type=float, help="RSGI lifecycle timeout (default: 10 s)")
+    parser.add_argument("--graceful-shutdown-timeout", type=float,
+                        help="application drain before shutdown in seconds (default: 0)")
     group = parser.add_argument_group("listener limits")
     defaults = Limits()
     for field in fields(Limits):
@@ -70,6 +73,7 @@ _SERVER_TYPES = {
     "target": str, "interface": str, "factory": bool, "host": str, "port": int,
     "workers": int, "max_tasks": int, "lifespan": str,
     "lifespan_timeout": float, "lifecycle_timeout": float, "ready_json": bool,
+    "graceful_shutdown_timeout": float,
 }
 _MAX_CONFIG_BYTES = 64 * 1024
 
@@ -161,6 +165,8 @@ def _validate(parser, args):
             parser.error(f"--{name.replace('_', '-')} must be a finite number in 0.05..60 seconds")
 
     try:
+        args.graceful_shutdown_timeout = validate_grace_timeout(
+            0 if args.graceful_shutdown_timeout is None else args.graceful_shutdown_timeout)
         limits = Limits(**{
             field.name: getattr(args, field.name)
             for field in fields(Limits) if getattr(args, field.name) is not None
@@ -175,7 +181,8 @@ def _make_server(args, config):
     app = importlib.import_module(module)
     for part in attr.split("."):
         app = getattr(app, part)
-    shared = {"host": args.host, "port": args.port, "limits": limits}
+    shared = {"host": args.host, "port": args.port, "limits": limits,
+              "graceful_shutdown_timeout": args.graceful_shutdown_timeout}
     if args.interface == "wsgi":
         return WSGIServer(app, workers=workers, **shared)
     if args.interface == "rsgi":

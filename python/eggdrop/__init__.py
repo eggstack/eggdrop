@@ -8,6 +8,7 @@ from ._native import AdmissionSnapshot, PreboundListener
 from ._listener import _UNSET, resolve_listener
 from ._lifespan import Lifespan, validate_timeout
 from ._limits import Limits, validate_limits
+from ._shutdown import validate_grace_timeout, wait_for_grace
 from ._websocket import run_websocket
 
 _STREAM_CHUNK = 64 * 1024
@@ -25,12 +26,15 @@ class Server:
     _defer_abandoned_receive = True
 
     def __init__(self, app, *, host=_UNSET, port=_UNSET, max_tasks=16,
-                 lifespan="auto", lifespan_timeout=10.0, limits=None, listener=None):
+                 lifespan="auto", lifespan_timeout=10.0, limits=None, listener=None,
+                 graceful_shutdown_timeout=0):
         if not callable(app):
             raise TypeError("app must be callable")
         if lifespan not in ("auto", "on", "off"):
             raise ValueError("lifespan must be auto, on or off")
         self._limits = validate_limits(limits)
+        self._graceful_shutdown_timeout = validate_grace_timeout(graceful_shutdown_timeout)
+        self._grace_deadline = None
         self.lifespan = lifespan
         self.lifespan_timeout = validate_timeout(lifespan_timeout)
         self.app = app
@@ -44,6 +48,10 @@ class Server:
         self._lifespan = None
         self._shutdown_task = None
         self._starting = False
+
+    @property
+    def graceful_shutdown_timeout(self):
+        return self._graceful_shutdown_timeout
 
     @property
     def limits(self):
@@ -94,8 +102,9 @@ class Server:
         # Loss of lifespan ownership closes admission.
         if not self._closing:
             self._closing = True
-            self._shutdown_task = self._loop.create_task(self._shutdown())
-            self._shutdown_task.add_done_callback(Lifespan._observe)
+            if self._shutdown_task is None:
+                self._shutdown_task = self._loop.create_task(self._shutdown())
+                self._shutdown_task.add_done_callback(Lifespan._observe)
 
     def _submit(self, raw_scope, responder):
         """Called on the short-lived scheduling side of the Rust boundary."""
@@ -318,7 +327,11 @@ class Server:
                     and isinstance(self._shutdown_task.exception(), _HTTPDrainError))
             )
         ):
-            self._closing = True
+            if not self._closing and self._server is not None and self.graceful_shutdown_timeout:
+                self._server.seal_admission()
+                self._grace_deadline = self._loop.time() + self.graceful_shutdown_timeout
+            else:
+                self._closing = True
             self._shutdown_task = self._loop.create_task(self._shutdown())
             self._shutdown_task.add_done_callback(Lifespan._observe)
         await asyncio.shield(self._shutdown_task)
@@ -327,6 +340,9 @@ class Server:
         # Drain native connections and HTTP tasks before lifespan shutdown.
         try:
             if self._server is not None:
+                if self._grace_deadline is not None:
+                    await wait_for_grace(self._server, self._grace_deadline, lambda: self._closing)
+                self._closing = True
                 await asyncio.to_thread(self._server.shutdown)
         finally:
             self._server = None
