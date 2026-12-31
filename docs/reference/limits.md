@@ -28,6 +28,26 @@ ASGI and RSGI WebSockets share native limits and application admission. RSGI 1.6
 
 Native admission and wire lifetime are distinct: disconnect or response completion does not free an app slot until the application has stopped, including cleanup. There is no force-kill of Python threads or coroutines. Declared HEAD representation length does not allocate payload; body-forbidden responses use canonical suppression. Application exceptions are sanitized before commitment, while errors after commitment close the incomplete stream.
 
+## Local application admission
+
+All four server classes expose `server.admission`, a read-only `eggdrop.AdmissionSnapshot` value while the native listener exists. Read it after startup, before shutdown clears the listener. It raises `RuntimeError` if no native listener exists; a previously captured value remains an unchanged snapshot.
+
+```python
+from eggdrop import AdmissionSnapshot
+
+snapshot: AdmissionSnapshot = server.admission
+print(snapshot.owned, snapshot.capacity)
+print(snapshot.http_admitted, snapshot.http_rejected)
+print(snapshot.websocket_admitted, snapshot.websocket_rejected)
+```
+
+- `capacity`, `available` and `owned` describe the **shared HTTP/WebSocket application semaphore**. Owned slots are `capacity - available` and include applications still cleaning up after their wire response or socket has completed.
+- `http_admitted` and `websocket_admitted` count successful application-slot acquisitions. These can include a request which later fails validation, dispatch or application execution.
+- `http_rejected` and `websocket_rejected` count failed application-slot acquisitions producing an application-capacity HTTP 503. They are not total HTTP 503 counters: connection limits, parser/framing, transport-level in-flight limits and application-generated responses are outside this measurement. WSGI does not negotiate WebSocket upgrades.
+- Counters begin at zero for each native listener and saturate monotonically. The gauge comes from one semaphore observation; counters are independent atomic observations, so a concurrent snapshot is approximate and not a transaction. This is application admission, not a count of network connections or Python tasks.
+
+The snapshot is available to local Python code only; EggDrop does not expose an HTTP metrics endpoint or change admission, release, deadlines or binding behavior.
+
 ## Unsupported behavior
 
 - Public bind addresses, TLS, HTTP/2, HTTP/3, RSGI 2.0, WSGI WebSockets, WebSocket extensions including custom HTTP denial responses, response trailers and full-duplex uploading/downloading for WSGI/RSGI.

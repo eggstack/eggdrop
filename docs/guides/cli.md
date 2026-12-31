@@ -44,6 +44,43 @@ limit (1–32). ASGI lifespan options are `--lifespan auto|on|off` and
 WSGI does not implement either lifecycle protocol. CLI lifecycle
 timeouts are finite 0.05–60 seconds, with default 10.
 
+## Configuration file
+
+Use a UTF-8 TOML file to keep repeated deployment settings together:
+
+```toml
+[server]
+target = "examples.cli_apps:asgi"
+interface = "asgi"
+host = "127.0.0.1"
+port = 0
+lifespan = "off"
+max_tasks = 8
+
+[limits]
+max_connections = 32
+max_request_body_bytes = 262144
+handler_timeout = 5.0
+```
+
+Run from the repository root with the [included configuration](../../examples/eggdrop.toml):
+
+```sh
+eggdrop --config examples/eggdrop.toml
+eggdrop --config examples/eggdrop.toml --port 8001
+```
+
+The optional file is at most 64 KiB. It accepts only the `[server]` and
+`[limits]` tables. Server keys are `target`, `interface`, `factory`,
+`host`, `port`, `workers`, `max_tasks`, `lifespan`,
+`lifespan_timeout`, `lifecycle_timeout` and `ready_json`. Limits use the same names
+as the Python API. Unknown keys, invalid types and malformed files are
+errors. Explicit command-line arguments override file values, including
+`--no-factory` to disable a configured factory. Omitted settings retain
+the normal defaults; there is no automatic discovery, environment
+substitution or config reload. The effective settings receive the same
+interface, loopback and resource validation before import.
+
 ## Resource configuration
 
 Every field of the Python [Limits configuration](../reference/configuration.md#per-listener-resource-limits)
@@ -59,6 +96,34 @@ incompatible with the chosen interface, out-of-range values, invalid
 targets and non-loopback addresses are rejected before application import.
 Run `eggdrop --help` for all flags and defaults, or `eggdrop --version`
 for the installed package version.
+
+## Machine-readable readiness
+
+The human-readable listening line is the default. For a process manager
+that consumes stdout, request one JSON readiness line instead:
+
+```sh
+eggdrop --config examples/eggdrop.toml --ready-json
+```
+
+For example, after the application has started and the listener is ready:
+
+```json
+{"event":"eggdrop.ready","version":1,"host":"127.0.0.1","port":53217}
+```
+
+The event name and integer version identify this readiness schema. Host and
+port are the listener's actual address, including a port allocated by the OS
+when configured as zero. IPv6 is an unbracketed address string (not a URL).
+The line is flushed once, only after successful startup; invalid configuration,
+failed startup and startup cancellation never emit it. Startup and shutdown
+errors retain their existing stderr and exit-code behavior.
+
+Set `ready_json = true` in `[server]` to enable this format persistently,
+or override it with `--no-ready-json` to restore the human line.
+Application output may also appear on stdout. The JSON event is a convention
+for a trusted child process, not an authenticated health channel, a continuous
+status stream, or process supervision; monitor process exit separately.
 
 ## Foreground lifecycle
 

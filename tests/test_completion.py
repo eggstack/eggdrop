@@ -11,6 +11,7 @@ except ImportError:
     HAS_STARLETTE = False
 from test_streaming import read_chunk
 from test_wire import request
+from test_websocket import connect
 
 GET = b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"
 GET_CLOSE = b"GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
@@ -71,11 +72,27 @@ class CompletionTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(body, b"firstsecond")
                 await asyncio.wait_for(entered.wait(), 2)
                 self.assertFalse(completed.is_set())
+                held = server.admission
+                self.assertEqual((held.capacity, held.available, held.owned), (1, 0, 1))
+                self.assertEqual((held.http_admitted, held.http_rejected), (1, 0))
                 refused = await request(server.address, GET_CLOSE)
                 self.assertIn(b"503", refused)
+                ws_reader, ws_writer, denied = await connect(server.address)
+                try:
+                    self.assertIn(b"503", denied)
+                finally:
+                    ws_writer.close()
+                    await ws_writer.wait_closed()
+                blocked = server.admission
+                self.assertEqual((blocked.owned, blocked.http_admitted, blocked.http_rejected,
+                                  blocked.websocket_admitted, blocked.websocket_rejected),
+                                 (1, 1, 1, 0, 1))
                 release.set()
                 await asyncio.wait_for(completed.wait(), 2)
                 await asyncio.wait_for(asyncio.gather(*tuple(server._tasks)), 3)
+                drained = server.admission
+                self.assertEqual((drained.available, drained.owned, drained.http_rejected,
+                                  drained.websocket_rejected), (1, 0, 1, 1))
                 reply = await request(server.address, GET_CLOSE)
                 self.assertIn(b"200", reply)
                 self.assertTrue(reply.endswith(b"ok"))

@@ -6,7 +6,7 @@ import threading
 from types import SimpleNamespace
 import unittest
 
-from eggdrop import Limits, RSGIServer, Server, ThreadedServer, WSGIServer, _native
+from eggdrop import AdmissionSnapshot, Limits, RSGIServer, Server, ThreadedServer, WSGIServer, _native
 from eggdrop.rsgi import ProtocolError
 from test_streaming import GET, assert_pending_write_stalled, assert_stalled, small_receive_window
 from test_websocket import HANDSHAKE, connect, frame, read_frame
@@ -154,16 +154,33 @@ class LimitWire(unittest.IsolatedAsyncioTestCase):
             with self.subTest(adapter=type(server).__name__):
                 started.clear()
                 release.clear()
+                with self.assertRaises(RuntimeError):
+                    _ = server.admission
                 async with server:
+                    initial = server.admission
+                    self.assertIsInstance(initial, AdmissionSnapshot)
+                    self.assertEqual((initial.capacity, initial.available, initial.owned),
+                                     (server.max_tasks, server.max_tasks, 0))
+                    self.assertEqual((initial.http_admitted, initial.http_rejected,
+                                      initial.websocket_admitted, initial.websocket_rejected), (0, 0, 0, 0))
+                    with self.assertRaises(AttributeError):
+                        initial.available = 0
                     first = asyncio.create_task(request(server.address, GET.replace(b"/ ", b"/wait ")))
                     try:
                         self.assertTrue(await asyncio.to_thread(started.wait, 3))
+                        held = server.admission
+                        self.assertEqual((held.available, held.owned, held.http_admitted),
+                                         (server.max_tasks - 1, 1, 1))
                         try:
                             second = await asyncio.wait_for(request(server.address, GET), 3)
                             self.assertEqual(second, b"")
                         except (ConnectionResetError, BrokenPipeError):
                             pass
                         self.assertFalse(first.done())
+                        blocked = server.admission
+                        self.assertEqual((blocked.owned, blocked.http_admitted, blocked.http_rejected),
+                                         (1, 1, 0))
+                        self.assertEqual((initial.owned, initial.http_admitted), (0, 0))
                     finally:
                         release.set()
                         self.assertEqual(status(await first), 200)
@@ -177,6 +194,16 @@ class LimitWire(unittest.IsolatedAsyncioTestCase):
                                 self.assertEqual(status(wire), 200)
                                 break
                             await asyncio.sleep(0.02)
+                    async with asyncio.timeout(3):
+                        while server.admission.owned:
+                            await asyncio.sleep(0.01)
+                    recovered = server.admission
+                    self.assertEqual((recovered.available, recovered.owned, recovered.http_admitted),
+                                     (server.max_tasks, 0, 2))
+                    self.assertEqual((recovered.http_rejected, recovered.websocket_admitted,
+                                      recovered.websocket_rejected), (0, 0, 0))
+                with self.assertRaises(RuntimeError):
+                    _ = server.admission
 
     async def test_handler_timeout_all_adapters(self):
         started, release = threading.Event(), threading.Event()

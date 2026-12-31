@@ -6,10 +6,12 @@ from dataclasses import fields
 import importlib
 from importlib.metadata import version
 import ipaddress
+import json
 import math
 import os
 import signal
 import sys
+import tomllib
 
 from . import Limits, RSGIServer, Server, ThreadedServer, WSGIServer
 
@@ -35,15 +37,18 @@ def _parser():
         prog="eggdrop", description="Serve a Python application on a numeric loopback address."
     )
     parser.add_argument("--version", action="version", version=f"eggdrop {version('eggdrop')}")
-    parser.add_argument("target", metavar="MODULE:ATTRIBUTE",
+    parser.add_argument("target", metavar="MODULE:ATTRIBUTE", nargs="?",
                         help="importable module and dotted application attribute")
-    parser.add_argument("--interface", required=True,
+    parser.add_argument("--config", metavar="PATH", help="read settings from a TOML file")
+    parser.add_argument("--ready-json", action=argparse.BooleanOptionalAction, default=None,
+                        help="emit a versioned JSON readiness line after startup")
+    parser.add_argument("--interface",
                         choices=("asgi", "asgi-threaded", "wsgi", "rsgi"),
                         help="application interface; asgi uses one serving loop")
-    parser.add_argument("--factory", action="store_true",
+    parser.add_argument("--factory", action=argparse.BooleanOptionalAction, default=None,
                         help="synchronous zero-argument factory (asgi-threaded or rsgi)")
-    parser.add_argument("--host", default="127.0.0.1", help="numeric loopback IP (default: %(default)s)")
-    parser.add_argument("--port", type=int, default=8000, help="port; 0 assigns one (default: %(default)s)")
+    parser.add_argument("--host", help="numeric loopback IP (default: 127.0.0.1)")
+    parser.add_argument("--port", type=int, help="port; 0 assigns one (default: 8000)")
     parser.add_argument("--workers", type=int,
                         help="loop threads (asgi-threaded: 2, rsgi: 1) or WSGI threads (8)")
     parser.add_argument("--max-tasks", type=int,
@@ -61,7 +66,63 @@ def _parser():
     return parser
 
 
+_SERVER_TYPES = {
+    "target": str, "interface": str, "factory": bool, "host": str, "port": int,
+    "workers": int, "max_tasks": int, "lifespan": str,
+    "lifespan_timeout": float, "lifecycle_timeout": float, "ready_json": bool,
+}
+_MAX_CONFIG_BYTES = 64 * 1024
+
+
+def _apply_config(parser, args):
+    if args.config is not None:
+        try:
+            with open(args.config, "rb") as source:
+                raw = source.read(_MAX_CONFIG_BYTES + 1)
+            if len(raw) > _MAX_CONFIG_BYTES:
+                parser.error("configuration file exceeds 64 KiB")
+            config = tomllib.loads(raw.decode("utf-8"))
+        except (OSError, ValueError, RecursionError):
+            parser.error("cannot read configuration as UTF-8 TOML")
+        if set(config) - {"server", "limits"}:
+            parser.error("configuration permits only [server] and [limits] tables")
+        defaults = Limits()
+        limit_types = {field.name: type(getattr(defaults, field.name)) for field in fields(Limits)}
+        for section, types in (("server", _SERVER_TYPES), ("limits", limit_types)):
+            values = config.get(section, {})
+            if not isinstance(values, dict):
+                parser.error(f"configuration {section} must be a table")
+            for key, value in values.items():
+                if key not in types:
+                    parser.error(f"unknown configuration key in [{section}]")
+                expected = types[key]
+                valid = type(value) in (int, float) if expected is float else type(value) is expected
+                if not valid:
+                    parser.error(f"invalid type for configuration [{section}].{key}")
+                if expected is float:
+                    try:
+                        value = float(value)
+                    except OverflowError:
+                        parser.error(f"number out of range for configuration [{section}].{key}")
+                if getattr(args, key) is None:
+                    setattr(args, key, value)
+    if args.host is None:
+        args.host = "127.0.0.1"
+    if args.port is None:
+        args.port = 8000
+    if args.factory is None:
+        args.factory = False
+    if args.ready_json is None:
+        args.ready_json = False
+
+
 def _validate(parser, args):
+    if args.interface not in ("asgi", "asgi-threaded", "wsgi", "rsgi"):
+        parser.error("--interface must be asgi, asgi-threaded, wsgi or rsgi")
+    if args.target is None:
+        parser.error("target must be MODULE:ATTRIBUTE with nonempty dotted identifiers")
+    if args.lifespan not in (None, "auto", "on", "off"):
+        parser.error("--lifespan must be auto, on or off")
     module, sep, attr = args.target.partition(":")
     if not sep or not all(part.isidentifier() for part in (*module.split("."), *attr.split("."))):
         parser.error("target must be MODULE:ATTRIBUTE with nonempty dotted identifiers")
@@ -209,8 +270,12 @@ async def _serve(args, config):
 
             if not stop.is_set() and not _terminal(server):
                 host, port = server.address
-                host = f"[{host}]" if ":" in host else host
-                print(f"EggDrop listening on http://{host}:{port} ({args.interface})", flush=True)
+                if args.ready_json:
+                    print(json.dumps({"event": "eggdrop.ready", "version": 1,
+                                      "host": host, "port": port}, separators=(",", ":")), flush=True)
+                else:
+                    host = f"[{host}]" if ":" in host else host
+                    print(f"EggDrop listening on http://{host}:{port} ({args.interface})", flush=True)
 
             while not stop.is_set() and not _terminal(server):
                 await asyncio.wait({requested}, timeout=0.25)
@@ -229,6 +294,7 @@ async def _serve(args, config):
 def main(argv=None):
     parser = _parser()
     args = parser.parse_args(argv)
+    _apply_config(parser, args)
     config = _validate(parser, args)
     # Match module invocation when the installed console executable is used.
     cwd = os.getcwd()

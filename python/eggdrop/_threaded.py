@@ -7,6 +7,7 @@ import threading
 
 from . import Server, _native
 from ._limits import validate_limits
+from ._listener import _UNSET, resolve_listener
 from ._lifespan import Lifespan, validate_timeout
 
 
@@ -141,8 +142,9 @@ class ThreadedServer:
     _websockets = True
     _http_duplex = True
 
-    def __init__(self, app, *, workers=2, app_factory=False, host="127.0.0.1",
-                 port=8000, max_tasks=16, lifespan="auto", lifespan_timeout=10.0, limits=None):
+    def __init__(self, app, *, workers=2, app_factory=False, host=_UNSET,
+                 port=_UNSET, max_tasks=16, lifespan="auto", lifespan_timeout=10.0,
+                 limits=None, listener=None):
         if not callable(app):
             raise TypeError("app must be callable")
         if type(max_tasks) is not int or not 1 <= max_tasks <= 256:
@@ -151,6 +153,7 @@ class ThreadedServer:
             raise ValueError("workers must be between 1 and min(32, max_tasks)")
         if lifespan not in ("auto", "on", "off"):
             raise ValueError("lifespan must be auto, on or off")
+        host, port = resolve_listener(host, port, listener)
         if not isinstance(host, str) or not ipaddress.ip_address(host).is_loopback:
             raise ValueError("host must be a numeric loopback address")
         if type(port) is not int or not 0 <= port <= 65535:
@@ -161,6 +164,7 @@ class ThreadedServer:
         self.workers = workers
         self.host = host
         self.port = port
+        self._listener = listener
         self.max_tasks = max_tasks
         self.lifespan = lifespan
         self.lifespan_timeout = validate_timeout(lifespan_timeout)
@@ -177,6 +181,14 @@ class ThreadedServer:
     @property
     def limits(self):
         return self._limits
+
+    @property
+    def admission(self) -> _native.AdmissionSnapshot:
+        """Return a read-only snapshot of local application admission."""
+        native = self._server
+        if native is None:
+            raise RuntimeError("server not started")
+        return native.admission
 
     @property
     def address(self):
@@ -216,7 +228,7 @@ class ThreadedServer:
                 if self._failed:
                     raise RuntimeError("worker lifespan exited during startup")
             self._server = _native.start_native(
-                self._submit, self.host, self.port, self.max_tasks, self._websockets, self._http_duplex, self.limits
+                self._submit, self.host, self.port, self.max_tasks, self._websockets, self._http_duplex, self.limits, self._listener
             )
             with self._lock:
                 if self._failed:

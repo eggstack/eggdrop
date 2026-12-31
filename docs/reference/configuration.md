@@ -6,6 +6,7 @@ All four classes are exported by `eggdrop`. The [command-line server](../guides/
 |---|---|---|---|
 | `host` | `"127.0.0.1"` | same | same |
 | `port` | 8000 | 8000 | 8000 |
+| `listener` | None | same | same |
 | `max_tasks` | 16 (1–256) | 16 (1–256, global) | determined by workers |
 | `workers` | one serving loop | 2 (1–32, ≤ max_tasks) | 8 (1–32) |
 | `app_factory` | N/A | False | N/A |
@@ -17,10 +18,44 @@ Only numeric loopback IPs are accepted. Use `port=0` to allocate a port automati
 
 ## RSGI settings
 
-`RSGIServer(app, workers=1, app_factory=False, host="127.0.0.1", port=8000, max_tasks=16, lifecycle_timeout=10.0, limits=None)`
+`RSGIServer(app, workers=1, app_factory=False, host="127.0.0.1", port=8000, max_tasks=16, lifecycle_timeout=10.0, limits=None, listener=None)`
 uses the same global admission bounds as ThreadedServer. Each worker owns its asyncio
 loop. `lifecycle_timeout` sets a startup-wait budget; synchronous lifecycle hooks
 are cooperative, not force-stoppable. See [RSGI](../guides/rsgi.md).
+
+## Reserve a loopback listener before startup
+
+All four constructors accept an optional `listener=eggdrop.PreboundListener()`,
+instead of `host` and `port`. A listener reserves a numeric loopback IP and TCP port
+immediately; its default port is zero (allocate an unused port).
+
+```python
+from eggdrop import PreboundListener, Server
+
+listener = PreboundListener("127.0.0.1", 0)
+try:
+    print(listener.address)
+    async with Server(app, listener=listener) as server:
+        assert server.address == listener.address
+        assert not listener.available
+        # The server owns the bound socket now.
+        await serve_until_stopped()
+finally:
+    listener.close()
+```
+
+The handle transfers exactly once, after application readiness and native validation.
+Before transfer, `available` is true and `close()` or dropping the last handle releases
+the reservation. After transfer the handle remains unavailable and retains only its
+original address; its `close()` does not stop the running server. A startup failure before
+transfer leaves the reservation with its caller; a native startup failure after transfer
+closes the socket and the handle cannot be reused. Shutdown closes the server-owned
+listener. Use a new handle for another server. `listener` cannot be combined with an
+explicit `host` or `port`.
+
+This is in-process reservation, not an arbitrary socket/descriptor conversion,
+cross-process activation or restart supervisor. Public and wildcard addresses are
+rejected. See the [runnable example](../../examples/prebound_app.py).
 
 ## Per-listener resource limits
 
