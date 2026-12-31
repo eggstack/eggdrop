@@ -48,6 +48,24 @@ print(snapshot.websocket_admitted, snapshot.websocket_rejected)
 
 The snapshot is available to local Python code only; EggDrop does not expose an HTTP metrics endpoint or change admission, release, deadlines or binding behavior.
 
+To exercise the application cap and recovery locally from a source checkout
+with the wheel installed, run the bounded pressure fixture:
+
+```sh
+python -m unittest discover -s tests -p test_pressure.py -v
+```
+
+It uses the OS-assigned loopback port and two application slots in each
+adapter. Four rounds deliberately hold both requests before response-start,
+then hold application cleanup after both wire responses have completed.
+Three additional requests in each phase receive 503. The first phase exercises
+EggServe's service cap, which does not increment EggDrop's application-rejection
+counter. The second exercises the separate application cap while both slots
+are still owned. Each round releases cleanup and verifies recovery with another
+successful request. Counters are checked only at controlled boundaries; this
+is not a throughput or latency benchmark. No external service or public
+listener is needed.
+
 ## Unsupported behavior
 
 - Public bind addresses, TLS, HTTP/2, HTTP/3, RSGI 2.0, WSGI WebSockets, WebSocket extensions including custom HTTP denial responses, response trailers and full-duplex uploading/downloading for WSGI/RSGI.

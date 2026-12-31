@@ -369,6 +369,83 @@ class CLI(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(p.returncode, 1)
             self.assertRegex(err, rb"shutdown failed|server shut down unexpectedly")
 
+    async def test_active_requests_cancel_and_cooperative_cleanup_on_signal_all_adapters(self):
+        cases = (
+            ("asgi", "fixture_app:asgi", ["--lifespan", "on", "--max-tasks", "2"], "asgi", "asgi-stop"),
+            ("asgi-threaded", "fixture_app:asgi_factory",
+             ["--factory", "--lifespan", "on", "--workers", "2", "--max-tasks", "2"],
+             "asgi", "asgi-stop"),
+            ("rsgi", "fixture_app:rsgi_factory", ["--factory", "--workers", "2", "--max-tasks", "2"],
+             "rsgi", "rsgi-stop"),
+            ("wsgi", "fixture_app:wsgi", ["--workers", "2"], "wsgi", None),
+        )
+        for interface, target, extra, expected, stop_event in cases:
+            with self.subTest(interface=interface):
+                argv = [target, "--interface", interface, "--port", "0", "--ready-json", *extra]
+                async with self.child(argv, console=interface in ("wsgi", "rsgi")) as p:
+                    address = await self.ready_json(p)
+                    status, body = decode(await request(address, GET))
+                    self.assertEqual(status, 200)
+                    self.assert_gil(body, expected)
+                    jobs = [asyncio.create_task(request(
+                        address, GET.replace(b"/ ", b"/drain "))) for _ in range(2)]
+                    try:
+                        async with asyncio.timeout(3):
+                            while self.read_events().count("drain-enter") < 2:
+                                await asyncio.sleep(0.01)
+                        self.assertTrue(all(not job.done() for job in jobs))
+                        self.stop(p, interrupt=interface in ("asgi", "wsgi"))
+                        refused = False
+                        deadline = asyncio.get_running_loop().time() + 0.75
+                        while asyncio.get_running_loop().time() < deadline:
+                            try:
+                                _, writer = await asyncio.wait_for(
+                                    asyncio.open_connection(*address), 0.1)
+                            except OSError:
+                                refused = True
+                                break
+                            except TimeoutError:
+                                continue
+                            writer.close()
+                            try:
+                                await writer.wait_closed()
+                            except OSError:
+                                pass
+                            await asyncio.sleep(0.01)
+                        print(f"{interface}: TCP refused before cooperative release={refused}")
+                        replies = await asyncio.wait_for(
+                            asyncio.gather(*jobs, return_exceptions=True), 3)
+                        for wire in replies:
+                            if isinstance(wire, (ConnectionResetError, BrokenPipeError)):
+                                print(f"{interface}: uncommitted request reset during shutdown")
+                            elif wire == b"":
+                                print(f"{interface}: uncommitted request closed during shutdown")
+                            else:
+                                self.assertIsInstance(wire, bytes)
+                                status, _ = decode(wire)
+                                self.assertIn(status, (500, 503))
+                                print(f"{interface}: uncommitted request ended with HTTP {status}")
+                        self.release.touch()
+                        out, err = await asyncio.wait_for(p.communicate(), 12)
+                        self.assertEqual((p.returncode, err), (0, b""))
+                        self.assertNotIn(b"eggdrop.ready", out)
+                        with self.assertRaises(OSError):
+                            await asyncio.wait_for(asyncio.open_connection(*address), 1)
+                    finally:
+                        self.release.touch()
+                        for job in jobs:
+                            if not job.done():
+                                job.cancel()
+                        await asyncio.gather(*jobs, return_exceptions=True)
+                events = self.read_events()
+                self.assertEqual(events.count("drain-return"), 2, events)
+                if stop_event:
+                    for index, event in enumerate(events):
+                        if event.startswith("drain-return-thread:"):
+                            owner = event.split(":", 1)[1]
+                            stop_index = events.index(f"{stop_event}-thread:{owner}")
+                            self.assertLess(index, stop_index, events)
+
     async def test_noncooperative_wsgi_reports_failure_before_worker_can_exit(self):
         argv = ["fixture_app:uncooperative_wsgi", "--interface", "wsgi", "--port", "0",
                 "--workers", "1"]

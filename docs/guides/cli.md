@@ -133,7 +133,11 @@ request shutdown; terminating a process through the operating system
 does not guarantee graceful cleanup. A stop during application startup
 cancels startup without announcing readiness. During shutdown, native
 connection/application ownership and lifecycle cleanup obey the existing
-server's bounds.
+server's bounds. A stop is not a guarantee that in-flight HTTP responses
+will finish successfully: an uncommitted request can be canceled and its
+connection closed or ended with an error. Application cleanup still owns
+its slot until the application returns, before that worker's lifecycle
+shutdown completes.
 
 An orderly stop returns exit code 0. Invalid command-line configuration
 returns 2; import, startup, unexpected runtime shutdown or cleanup errors
