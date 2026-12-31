@@ -6,6 +6,7 @@ from dataclasses import fields
 import importlib
 from importlib.metadata import version
 import ipaddress
+import json
 import math
 import os
 import signal
@@ -39,6 +40,8 @@ def _parser():
     parser.add_argument("target", metavar="MODULE:ATTRIBUTE", nargs="?",
                         help="importable module and dotted application attribute")
     parser.add_argument("--config", metavar="PATH", help="read settings from a TOML file")
+    parser.add_argument("--ready-json", action=argparse.BooleanOptionalAction, default=None,
+                        help="emit a versioned JSON readiness line after startup")
     parser.add_argument("--interface",
                         choices=("asgi", "asgi-threaded", "wsgi", "rsgi"),
                         help="application interface; asgi uses one serving loop")
@@ -66,7 +69,7 @@ def _parser():
 _SERVER_TYPES = {
     "target": str, "interface": str, "factory": bool, "host": str, "port": int,
     "workers": int, "max_tasks": int, "lifespan": str,
-    "lifespan_timeout": float, "lifecycle_timeout": float,
+    "lifespan_timeout": float, "lifecycle_timeout": float, "ready_json": bool,
 }
 _MAX_CONFIG_BYTES = 64 * 1024
 
@@ -109,6 +112,8 @@ def _apply_config(parser, args):
         args.port = 8000
     if args.factory is None:
         args.factory = False
+    if args.ready_json is None:
+        args.ready_json = False
 
 
 def _validate(parser, args):
@@ -265,8 +270,12 @@ async def _serve(args, config):
 
             if not stop.is_set() and not _terminal(server):
                 host, port = server.address
-                host = f"[{host}]" if ":" in host else host
-                print(f"EggDrop listening on http://{host}:{port} ({args.interface})", flush=True)
+                if args.ready_json:
+                    print(json.dumps({"event": "eggdrop.ready", "version": 1,
+                                      "host": host, "port": port}, separators=(",", ":")), flush=True)
+                else:
+                    host = f"[{host}]" if ":" in host else host
+                    print(f"EggDrop listening on http://{host}:{port} ({args.interface})", flush=True)
 
             while not stop.is_set() and not _terminal(server):
                 await asyncio.wait({requested}, timeout=0.25)
