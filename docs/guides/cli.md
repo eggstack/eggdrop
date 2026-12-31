@@ -73,7 +73,7 @@ eggdrop --config examples/eggdrop.toml --port 8001
 The optional file is at most 64 KiB. It accepts only the `[server]` and
 `[limits]` tables. Server keys are `target`, `interface`, `factory`,
 `host`, `port`, `workers`, `max_tasks`, `lifespan`,
-`lifespan_timeout` and `lifecycle_timeout`. Limits use the same names
+`lifespan_timeout`, `lifecycle_timeout` and `ready_json`. Limits use the same names
 as the Python API. Unknown keys, invalid types and malformed files are
 errors. Explicit command-line arguments override file values, including
 `--no-factory` to disable a configured factory. Omitted settings retain
@@ -96,6 +96,34 @@ incompatible with the chosen interface, out-of-range values, invalid
 targets and non-loopback addresses are rejected before application import.
 Run `eggdrop --help` for all flags and defaults, or `eggdrop --version`
 for the installed package version.
+
+## Machine-readable readiness
+
+The human-readable listening line is the default. For a process manager
+that consumes stdout, request one JSON readiness line instead:
+
+```sh
+eggdrop --config examples/eggdrop.toml --ready-json
+```
+
+For example, after the application has started and the listener is ready:
+
+```json
+{"event":"eggdrop.ready","version":1,"host":"127.0.0.1","port":53217}
+```
+
+The event name and integer version identify this readiness schema. Host and
+port are the listener's actual address, including a port allocated by the OS
+when configured as zero. IPv6 is an unbracketed address string (not a URL).
+The line is flushed once, only after successful startup; invalid configuration,
+failed startup and startup cancellation never emit it. Startup and shutdown
+errors retain their existing stderr and exit-code behavior.
+
+Set `ready_json = true` in `[server]` to enable this format persistently,
+or override it with `--no-ready-json` to restore the human line.
+Application output may also appear on stdout. The JSON event is a convention
+for a trusted child process, not an authenticated health channel, a continuous
+status stream, or process supervision; monitor process exit separately.
 
 ## Foreground lifecycle
 
