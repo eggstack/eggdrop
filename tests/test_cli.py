@@ -369,7 +369,7 @@ class CLI(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(p.returncode, 1)
             self.assertRegex(err, rb"shutdown failed|server shut down unexpectedly")
 
-    async def test_cooperative_active_requests_drain_on_signal_all_adapters(self):
+    async def test_active_requests_cancel_and_cooperative_cleanup_on_signal_all_adapters(self):
         cases = (
             ("asgi", "fixture_app:asgi", ["--lifespan", "on", "--max-tasks", "2"], "asgi", "asgi-stop"),
             ("asgi-threaded", "fixture_app:asgi_factory",
