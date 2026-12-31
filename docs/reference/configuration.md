@@ -14,15 +14,25 @@ All four classes are exported by `eggdrop`. The [command-line server](../guides/
 | `lifespan_timeout` | 10.0 s | 10.0 s | not applicable |
 | `limits` | `Limits()` | same | same |
 | `graceful_shutdown_timeout` | 0 s | same | same |
+| `proxy_policy` | None | same | same |
 
 Only numeric loopback IPs are accepted. Use `port=0` to allocate a port automatically. Lifespan options are auto, on and off; timeouts must be positive finite numbers.
 
 ## RSGI settings
 
-`RSGIServer(app, workers=1, app_factory=False, host="127.0.0.1", port=8000, max_tasks=16, lifecycle_timeout=10.0, limits=None, listener=None, graceful_shutdown_timeout=0)`
+`RSGIServer(app, workers=1, app_factory=False, host="127.0.0.1", port=8000, max_tasks=16, lifecycle_timeout=10.0, limits=None, listener=None, graceful_shutdown_timeout=0, proxy_policy=None)`
 uses the same global admission bounds as ThreadedServer. Each worker owns its asyncio
 loop. `lifecycle_timeout` sets a startup-wait budget; synchronous lifecycle hooks
 are cooperative, not force-stoppable. See [RSGI](../guides/rsgi.md).
+
+## Authenticated reverse proxy
+
+All four classes accept an optional immutable `ProxyPolicy(peer, token)`. With
+no policy, transport client and scheme are unchanged. With a policy, the exact
+loopback peer and bearer token are required before applications are scheduled;
+validated single-hop client and scheme metadata replace the transport values.
+See the [reverse-proxy guide](../guides/reverse-proxy.md) for the required
+headers, secret handling, and deployment limits.
 
 ## Reserve a loopback listener before startup
 

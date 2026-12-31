@@ -48,6 +48,7 @@ reserves a loopback socket before application startup.
 - [ASGI applications](docs/guides/asgi.md)
 - [WSGI applications](docs/guides/wsgi.md)
 - [RSGI applications](docs/guides/rsgi.md)
+- [Authenticated loopback reverse proxy](docs/guides/reverse-proxy.md)
 - [Configuration reference](docs/reference/configuration.md)
 - [Supported behavior and limits](docs/reference/limits.md)
 - [Contributing and testing](docs/contributing.md)

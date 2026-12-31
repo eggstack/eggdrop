@@ -13,7 +13,7 @@ import signal
 import sys
 import tomllib
 
-from . import Limits, RSGIServer, Server, ThreadedServer, WSGIServer
+from . import Limits, ProxyPolicy, RSGIServer, Server, ThreadedServer, WSGIServer
 from ._shutdown import validate_grace_timeout
 
 
@@ -59,6 +59,9 @@ def _parser():
     parser.add_argument("--lifecycle-timeout", type=float, help="RSGI lifecycle timeout (default: 10 s)")
     parser.add_argument("--graceful-shutdown-timeout", type=float,
                         help="application drain before shutdown in seconds (default: 0)")
+    parser.add_argument("--proxy-peer", help="exact numeric loopback proxy IP")
+    parser.add_argument("--proxy-token-env", metavar="NAME",
+                        help="environment variable containing the proxy authentication token")
     group = parser.add_argument_group("listener limits")
     defaults = Limits()
     for field in fields(Limits):
@@ -73,7 +76,7 @@ _SERVER_TYPES = {
     "target": str, "interface": str, "factory": bool, "host": str, "port": int,
     "workers": int, "max_tasks": int, "lifespan": str,
     "lifespan_timeout": float, "lifecycle_timeout": float, "ready_json": bool,
-    "graceful_shutdown_timeout": float,
+    "graceful_shutdown_timeout": float, "proxy_peer": str, "proxy_token_env": str,
 }
 _MAX_CONFIG_BYTES = 64 * 1024
 
@@ -167,22 +170,29 @@ def _validate(parser, args):
     try:
         args.graceful_shutdown_timeout = validate_grace_timeout(
             0 if args.graceful_shutdown_timeout is None else args.graceful_shutdown_timeout)
+        if (args.proxy_peer is None) != (args.proxy_token_env is None):
+            raise ValueError("--proxy-peer and --proxy-token-env must be used together")
+        policy = None
+        if args.proxy_peer is not None:
+            if not args.proxy_token_env.isascii() or not args.proxy_token_env.isidentifier():
+                raise ValueError("invalid proxy token environment variable name")
+            policy = ProxyPolicy(args.proxy_peer, os.environ.get(args.proxy_token_env))
         limits = Limits(**{
             field.name: getattr(args, field.name)
             for field in fields(Limits) if getattr(args, field.name) is not None
         })
     except ValueError as exc:
         parser.error(str(exc))
-    return module, attr, max_tasks, workers, limits
+    return module, attr, max_tasks, workers, limits, policy
 
 
 def _make_server(args, config):
-    module, attr, max_tasks, workers, limits = config
+    module, attr, max_tasks, workers, limits, policy = config
     app = importlib.import_module(module)
     for part in attr.split("."):
         app = getattr(app, part)
     shared = {"host": args.host, "port": args.port, "limits": limits,
-              "graceful_shutdown_timeout": args.graceful_shutdown_timeout}
+              "graceful_shutdown_timeout": args.graceful_shutdown_timeout, "proxy_policy": policy}
     if args.interface == "wsgi":
         return WSGIServer(app, workers=workers, **shared)
     if args.interface == "rsgi":

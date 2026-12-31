@@ -1,6 +1,6 @@
 # Supported behavior and limits
 
-EggDrop is currently loopback-only HTTP/1.1, using EggServe's native parser, framing, deadlines and listener.
+EggDrop is currently loopback-only HTTP/1.1, using EggServe's native parser, framing, deadlines and listener. The opt-in [authenticated reverse-proxy policy](../guides/reverse-proxy.md) rewrites client and scheme metadata only after validation; it does not widen network exposure or native limits.
 
 | Resource | Default limit |
 |---|---|
