@@ -41,6 +41,22 @@ def payload(interface):
     }).encode()
 
 
+async def wait_for_drain_release():
+    gate = Path(os.environ["EGGDROP_TEST_RELEASE"])
+    async with asyncio.timeout(8):
+        while not gate.exists():
+            await asyncio.sleep(0.01)
+
+
+def wait_for_wsgi_drain_release():
+    gate = Path(os.environ["EGGDROP_TEST_RELEASE"])
+    deadline = time.monotonic() + 8
+    while not gate.exists():
+        if time.monotonic() >= deadline:
+            raise TimeoutError("fixture release not signaled")
+        time.sleep(0.01)
+
+
 async def asgi(scope, receive, send):
     if scope["type"] == "lifespan":
         assert (await receive())["type"] == "lifespan.startup"
@@ -56,9 +72,18 @@ async def asgi(scope, receive, send):
             return
         if not event["more_body"]:
             break
-    await send({"type": "http.response.start", "status": 200,
-                "headers": [(b"content-type", b"application/json")]})
-    await send({"type": "http.response.body", "body": payload("asgi")})
+    draining = scope["path"] == "/drain"
+    if draining:
+        stamp("drain-enter")
+    try:
+        if draining:
+            await wait_for_drain_release()
+        await send({"type": "http.response.start", "status": 200,
+                    "headers": [(b"content-type", b"application/json")]})
+        await send({"type": "http.response.body", "body": payload("asgi")})
+    finally:
+        if draining:
+            stamp("drain-return")
 
 
 def asgi_factory():
@@ -75,7 +100,16 @@ class RSGIApp:
 
     async def __rsgi__(self, scope, protocol):
         await protocol()
-        protocol.response_bytes(200, [("content-type", "application/json")], payload("rsgi"))
+        draining = scope.path == "/drain"
+        if draining:
+            stamp("drain-enter")
+        try:
+            if draining:
+                await wait_for_drain_release()
+            protocol.response_bytes(200, [("content-type", "application/json")], payload("rsgi"))
+        finally:
+            if draining:
+                stamp("drain-return")
 
 
 def rsgi_factory():
@@ -92,6 +126,16 @@ apps = Applications()
 
 def wsgi(env, start):
     env["wsgi.input"].read()
+    if env["PATH_INFO"] == "/drain":
+        stamp("drain-enter")
+        def body():
+            try:
+                wait_for_wsgi_drain_release()
+                start("200 OK", [("Content-Type", "application/json")])
+                yield payload("wsgi")
+            finally:
+                stamp("drain-return")
+        return body()
     start("200 OK", [("Content-Type", "application/json")])
     return [payload("wsgi")]
 
