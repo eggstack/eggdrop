@@ -56,11 +56,15 @@ python -m unittest discover -s tests -p test_pressure.py -v
 ```
 
 It uses the OS-assigned loopback port and two application slots in each
-adapter. Four rounds deliberately hold both slots, send three requests that
-should receive a capacity 503, release the held requests, and verify recovery
-with another successful request. The fixture checks the admission counters
-only at controlled boundaries; it is not a throughput or latency benchmark.
-No external service or public listener is needed.
+adapter. Four rounds deliberately hold both requests before response-start,
+then hold application cleanup after both wire responses have completed.
+Three additional requests in each phase receive 503. The first phase exercises
+EggServe's service cap, which does not increment EggDrop's application-rejection
+counter. The second exercises the separate application cap while both slots
+are still owned. Each round releases cleanup and verifies recovery with another
+successful request. Counters are checked only at controlled boundaries; this
+is not a throughput or latency benchmark. No external service or public
+listener is needed.
 
 ## Unsupported behavior
 
