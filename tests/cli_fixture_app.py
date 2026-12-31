@@ -64,6 +64,7 @@ async def asgi(scope, receive, send):
         await send({"type": "lifespan.startup.complete"})
         assert (await receive())["type"] == "lifespan.shutdown"
         stamp("asgi-stop")
+        stamp(f"asgi-stop-thread:{threading.get_ident()}")
         await send({"type": "lifespan.shutdown.complete"})
         return
     while True:
@@ -84,6 +85,7 @@ async def asgi(scope, receive, send):
     finally:
         if draining:
             stamp("drain-return")
+            stamp(f"drain-return-thread:{threading.get_ident()}")
 
 
 def asgi_factory():
@@ -97,6 +99,7 @@ class RSGIApp:
 
     def __rsgi_del__(self, loop):
         stamp("rsgi-stop")
+        stamp(f"rsgi-stop-thread:{threading.get_ident()}")
 
     async def __rsgi__(self, scope, protocol):
         await protocol()
@@ -110,6 +113,7 @@ class RSGIApp:
         finally:
             if draining:
                 stamp("drain-return")
+                stamp(f"drain-return-thread:{threading.get_ident()}")
 
 
 def rsgi_factory():
@@ -135,6 +139,7 @@ def wsgi(env, start):
                 yield payload("wsgi")
             finally:
                 stamp("drain-return")
+                stamp(f"drain-return-thread:{threading.get_ident()}")
         return body()
     start("200 OK", [("Content-Type", "application/json")])
     return [payload("wsgi")]
