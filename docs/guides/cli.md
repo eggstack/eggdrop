@@ -73,13 +73,20 @@ eggdrop --config examples/eggdrop.toml --port 8001
 The optional file is at most 64 KiB. It accepts only the `[server]` and
 `[limits]` tables. Server keys are `target`, `interface`, `factory`,
 `host`, `port`, `workers`, `max_tasks`, `lifespan`,
-`lifespan_timeout`, `lifecycle_timeout`, `graceful_shutdown_timeout` and `ready_json`. Limits use the same names
+`lifespan_timeout`, `lifecycle_timeout`, `graceful_shutdown_timeout`, `proxy_peer`, `proxy_token_env` and `ready_json`. Limits use the same names
 as the Python API. Unknown keys, invalid types and malformed files are
 errors. Explicit command-line arguments override file values, including
 `--no-factory` to disable a configured factory. Omitted settings retain
 the normal defaults; there is no automatic discovery, environment
-substitution or config reload. The effective settings receive the same
+substitution or config reload, except that explicit `proxy_token_env` reads the named secret variable. The effective settings receive the same
 interface, loopback and resource validation before import.
+
+## Authenticated local reverse proxy
+
+Use `--proxy-peer` and `--proxy-token-env` together (or the corresponding
+TOML keys) to require authenticated forwarding metadata. The named environment
+variable supplies the secret, never the CLI or TOML. See the
+[reverse-proxy guide](reverse-proxy.md) for the single-hop contract.
 
 ## Resource configuration
 

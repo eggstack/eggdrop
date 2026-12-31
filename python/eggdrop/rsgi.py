@@ -92,7 +92,7 @@ class Scope:
         ws = raw.get("type") == "websocket"
         return cls(
             "ws" if ws else "http", "1.6", "1" if raw["http_version"] == "1.0" else raw["http_version"],
-            _address(raw["server"]), _address(raw["client"]), "http" if ws else raw["scheme"],
+            _address(raw["server"]), _address(raw["client"]), ("https" if raw["scheme"] == "wss" else "http") if ws else raw["scheme"],
             "GET" if ws else raw["method"], unquote_to_bytes(raw["raw_path"]).decode("utf-8", "replace"),
             raw["query_string"].decode("ascii"), Headers._from_wire(raw["headers"]), None,
         )
@@ -503,7 +503,7 @@ class RSGIServer(ThreadedServer):
 
     def __init__(self, app, *, workers=1, app_factory=False, host=_UNSET,
                  port=_UNSET, max_tasks=16, lifecycle_timeout=10.0, limits=None, listener=None,
-                 graceful_shutdown_timeout=0):
+                 graceful_shutdown_timeout=0, proxy_policy=None):
         if app_factory:
             factory = app
         else:
@@ -513,7 +513,7 @@ class RSGIServer(ThreadedServer):
         super().__init__(factory, app_factory=True, workers=workers, host=host,
                          port=port, max_tasks=max_tasks, lifespan="off",
                          lifespan_timeout=lifecycle_timeout, limits=limits, listener=listener,
-                         graceful_shutdown_timeout=graceful_shutdown_timeout)
+                         graceful_shutdown_timeout=graceful_shutdown_timeout, proxy_policy=proxy_policy)
 
     def _create_worker(self, index):
         return _RSGIWorker(self, index)

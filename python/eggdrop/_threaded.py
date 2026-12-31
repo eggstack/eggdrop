@@ -9,6 +9,7 @@ from . import Server, _native
 from ._limits import validate_limits
 from ._listener import _UNSET, resolve_listener
 from ._lifespan import Lifespan, validate_timeout
+from ._proxy import proxy_dispatch, validate_proxy_policy
 from ._shutdown import validate_grace_timeout, wait_for_grace
 
 
@@ -145,7 +146,7 @@ class ThreadedServer:
 
     def __init__(self, app, *, workers=2, app_factory=False, host=_UNSET,
                  port=_UNSET, max_tasks=16, lifespan="auto", lifespan_timeout=10.0,
-                 limits=None, listener=None, graceful_shutdown_timeout=0):
+                 limits=None, listener=None, graceful_shutdown_timeout=0, proxy_policy=None):
         if not callable(app):
             raise TypeError("app must be callable")
         if type(max_tasks) is not int or not 1 <= max_tasks <= 256:
@@ -159,6 +160,7 @@ class ThreadedServer:
             raise ValueError("host must be a numeric loopback address")
         if type(port) is not int or not 0 <= port <= 65535:
             raise ValueError("port must be between 0 and 65535")
+        self._proxy_policy = validate_proxy_policy(proxy_policy)
         self._limits = validate_limits(limits)
         self._graceful_shutdown_timeout = validate_grace_timeout(graceful_shutdown_timeout)
         self._grace_deadline = None
@@ -235,7 +237,7 @@ class ThreadedServer:
                 if self._failed:
                     raise RuntimeError("worker lifespan exited during startup")
             self._server = _native.start_native(
-                self._submit, self.host, self.port, self.max_tasks, self._websockets, self._http_duplex, self.limits, self._listener
+                proxy_dispatch(self._proxy_policy, self._submit), self.host, self.port, self.max_tasks, self._websockets, self._http_duplex, self.limits, self._listener
             )
             with self._lock:
                 if self._failed:
