@@ -502,7 +502,8 @@ class RSGIServer(ThreadedServer):
     _http_duplex = False
 
     def __init__(self, app, *, workers=1, app_factory=False, host=_UNSET,
-                 port=_UNSET, max_tasks=16, lifecycle_timeout=10.0, limits=None, listener=None):
+                 port=_UNSET, max_tasks=16, lifecycle_timeout=10.0, limits=None, listener=None,
+                 graceful_shutdown_timeout=0):
         if app_factory:
             factory = app
         else:
@@ -511,7 +512,8 @@ class RSGIServer(ThreadedServer):
             factory = lambda: app
         super().__init__(factory, app_factory=True, workers=workers, host=host,
                          port=port, max_tasks=max_tasks, lifespan="off",
-                         lifespan_timeout=lifecycle_timeout, limits=limits, listener=listener)
+                         lifespan_timeout=lifecycle_timeout, limits=limits, listener=listener,
+                         graceful_shutdown_timeout=graceful_shutdown_timeout)
 
     def _create_worker(self, index):
         return _RSGIWorker(self, index)

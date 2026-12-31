@@ -286,7 +286,7 @@ impl Bridge {
         request: Request,
         capability: TunnelCapability,
     ) -> Result<Response, ServiceError> {
-        let permit = self.admission.acquire_websocket()?;
+        let (permit, _dispatch) = self.admission.acquire_websocket()?;
         let (head, body, connection, lifecycle) = request.into_parts_with_lifecycle();
         let (accept_key, protocols) = handshake_fields(&head)?;
         drop(body);

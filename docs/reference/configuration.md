@@ -13,12 +13,13 @@ All four classes are exported by `eggdrop`. The [command-line server](../guides/
 | `lifespan` | `"auto"` | `"auto"` | not applicable |
 | `lifespan_timeout` | 10.0 s | 10.0 s | not applicable |
 | `limits` | `Limits()` | same | same |
+| `graceful_shutdown_timeout` | 0 s | same | same |
 
 Only numeric loopback IPs are accepted. Use `port=0` to allocate a port automatically. Lifespan options are auto, on and off; timeouts must be positive finite numbers.
 
 ## RSGI settings
 
-`RSGIServer(app, workers=1, app_factory=False, host="127.0.0.1", port=8000, max_tasks=16, lifecycle_timeout=10.0, limits=None, listener=None)`
+`RSGIServer(app, workers=1, app_factory=False, host="127.0.0.1", port=8000, max_tasks=16, lifecycle_timeout=10.0, limits=None, listener=None, graceful_shutdown_timeout=0)`
 uses the same global admission bounds as ThreadedServer. Each worker owns its asyncio
 loop. `lifecycle_timeout` sets a startup-wait budget; synchronous lifecycle hooks
 are cooperative, not force-stoppable. See [RSGI](../guides/rsgi.md).
@@ -115,6 +116,27 @@ force-stop Python work.
 See [limits](limits.md) and [the runnable limits example](../../examples/limits_app.py).
 
 ## Lifecycle
+
+All four adapters support `graceful_shutdown_timeout`, a finite number of seconds
+from 0 to 60 (default 0). A positive value seals new HTTP and WebSocket
+application admission before waiting up to that budget for admitted work and
+precommit service dispatches to finish. New work is refused with HTTP 503 while
+the listener remains open; already admitted WebSockets may continue exchanging
+messages until they close or the grace expires. Normal request deadlines remain
+in effect. On exhaustion or an unexpected runtime/lifespan failure the ordinary
+native cancellation and cleanup path takes over. An idle, sealed server does not
+wait out the full grace. This is a cooperative application drain, not an absolute
+process-exit or peer-delivery guarantee: EggServe still owns final socket writes,
+its fixed native shutdown budget and the separate Python cleanup/lifespan budgets.
+Uncooperative Python work cannot be force-stopped. The default zero retains the
+immediate cancellation behavior.
+
+```python
+server = ThreadedServer(app, workers=2, graceful_shutdown_timeout=5)
+await server.start()
+# On a stop request, allow admitted work up to five seconds before cancellation.
+await server.shutdown()
+```
 
 - `await server.start()` binds the listener once readiness is established.
 - `server.address` is the bound (host, port) tuple while running.
