@@ -25,6 +25,7 @@ REQUIRED = {
 ARCHIVE_LIMIT = 16 * 1024 * 1024
 EXPANDED_LIMIT = 64 * 1024 * 1024
 TEST_SOURCE = Path(__file__).resolve().with_name("transport_contract.rs")
+LIFECYCLE_SOURCE = Path(__file__).resolve().with_name("h1_lifecycle.rs")
 
 
 def acquire(name, dest):
@@ -100,6 +101,10 @@ def main():
         with manifest.open("a", encoding="utf-8") as output:
             output.write('\n[[test]]\nname = "eggdrop_transport_contract"\npath = "tests/eggdrop_transport_contract.rs"\n')
         shutil.copyfile(TEST_SOURCE, core / "tests/eggdrop_transport_contract.rs")
+        with manifest.open("a", encoding="utf-8") as output:
+            output.write('\n[[test]]\nname = "eggdrop_h1_lifecycle"\npath = "tests/eggdrop_h1_lifecycle.rs"\n')
+        shutil.copyfile(LIFECYCLE_SOURCE, core / "tests/eggdrop_h1_lifecycle.rs")
+        run_tests(core, "tls-pqc", "eggdrop_h1_lifecycle", 2)
         features = "tls-pqc,http2,http3"
         run_tests(core, features, "eggdrop_transport_contract", 2)
         run_tests(core, features, "app_server_consumer", 1, "bridge_tls_transport_parity")

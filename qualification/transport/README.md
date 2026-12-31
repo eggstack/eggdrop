@@ -63,3 +63,9 @@ CNSA 2.0 algorithm/PKIX compliance. The fixture uses local conventional
 certificate identities, does not prove ML-DSA authentication, validated
 modules or a full compliance profile, and does not prove public deployment
 security.
+
+## Narrow H1 owner lifecycle contract
+
+The isolated `tls-pqc`-only build exercises the exact published Core with a caller-owned numeric loopback TCP listener, an ephemeral trusted strict-hybrid H1 identity and no H2/H3 activation. One fixture calls Core `ServerHandle::wait()` after a completed request, without a shutdown call, to observe that it initiates shutdown rather than acting as passive completion. A second keeps the handle in one owner task, publishes readiness, lets an idle request complete, then holds an active authenticated request until an explicit shutdown signal transitions the runtime to draining. It releases that request and requires the actual response bytes, clean completion and closure of the listener. Both fixtures have bounded deadlines.
+
+This is a disposable Rust contract, not an EggDrop server or Python API. An upstream passive completion API would simplify future ownership and unexpected terminal observation, but if the owner task can preserve actual readiness/drain/response/clean completion with existing published APIs, it is not a prerequisite for an isolated H1 secure listener. Qualification is pending; forced shutdown, error propagation and Python free-threaded lifecycles still need installed-wheel proof before product integration.
