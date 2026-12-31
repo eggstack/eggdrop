@@ -84,6 +84,23 @@ class CLI(unittest.IsolatedAsyncioTestCase):
         stderr = await process.stderr.read()
         self.fail(f"child stopped before readiness: {stderr!r}")
 
+    async def ready_json(self, process):
+        async with asyncio.timeout(12):
+            while line := await process.stdout.readline():
+                try:
+                    record = json.loads(line)
+                except (UnicodeError, ValueError):
+                    continue
+                if not isinstance(record, dict) or record.get("event") != "eggdrop.ready":
+                    continue
+                self.assertEqual(set(record), {"event", "version", "host", "port"})
+                self.assertEqual(record["version"], 1)
+                self.assertEqual(record["host"], "127.0.0.1")
+                self.assertIs(type(record["port"]), int)
+                self.assertTrue(0 < record["port"] <= 65535)
+                return (record["host"], record["port"])
+        self.fail("child stopped before JSON readiness")
+
     def stop(self, process, *, interrupt=False):
         if os.name == "nt":
             self.stop_file.touch()
@@ -202,6 +219,73 @@ class CLI(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((code, out), (2, b""))
         self.assertIn(b"cannot read configuration", err)
         self.assertFalse(self.events.exists())
+
+    async def test_json_readiness_all_adapters_once_after_startup(self):
+        config = self.directory / "eggdrop.toml"
+        cases = (
+            ("asgi", "asgi", 'lifespan = "on"', "asgi", True),
+            ("asgi-threaded", "asgi_factory",
+             'factory = true\nworkers = 2\nlifespan = "on"', "asgi", False),
+            ("wsgi", "wsgi", "workers = 2", "wsgi", True),
+            ("rsgi", "apps.rsgi", "workers = 1", "rsgi", True),
+        )
+        for interface, target, settings, expected, configured in cases:
+            with self.subTest(interface=interface):
+                config.write_text(
+                    f'[server]\ntarget = "fixture_app:{target}"\n'
+                    f'interface = "{interface}"\nport = 0\n{settings}\n'
+                    f'ready_json = {str(configured).lower()}\n',
+                    encoding="utf-8",
+                )
+                argv = ["--config", str(config)]
+                if not configured:
+                    argv.append("--ready-json")
+                async with self.child(argv, console=interface in ("wsgi", "rsgi")) as p:
+                    address = await self.ready_json(p)
+                    status, body = decode(await request(address, GET))
+                    self.assertEqual(status, 200)
+                    self.assert_gil(body, expected)
+                    self.stop(p)
+                    out, err = await asyncio.wait_for(p.communicate(), 12)
+                    self.assertEqual((p.returncode, err), (0, b""))
+                    self.assertNotIn(b"eggdrop.ready", out)
+
+    async def test_json_readiness_override_retains_human_default(self):
+        config = self.directory / "eggdrop.toml"
+        config.write_text(
+            '[server]\ntarget = "fixture_app:asgi"\ninterface = "asgi"\n'
+            'port = 0\nlifespan = "on"\nready_json = true\n',
+            encoding="utf-8",
+        )
+        async with self.child(["--config", str(config), "--no-ready-json"]) as p:
+            address = await self.ready(p, "asgi")
+            self.assertEqual(decode(await request(address, GET))[0], 200)
+            self.stop(p)
+            out, err = await asyncio.wait_for(p.communicate(), 12)
+            self.assertEqual((p.returncode, err), (0, b""))
+            self.assertNotIn(b"eggdrop.ready", out)
+
+    async def test_json_readiness_is_absent_on_invalid_failed_or_cancelled_start(self):
+        code, out, err = await self.result(
+            ["fixture_app:asgi", "--interface", "asgi", "--port", "65536", "--ready-json"]
+        )
+        self.assertEqual((code, out), (2, b""))
+        self.assertIn(b"--port", err)
+        self.assertFalse(self.events.exists())
+        code, out, err = await self.result(
+            ["fixture_app:start_failure", "--interface", "asgi",
+             "--lifespan", "on", "--port", "0", "--ready-json"]
+        )
+        self.assertEqual((code, out), (1, b""))
+        self.assertIn(b"startup failed", err)
+        argv = ["fixture_app:delayed_start", "--interface", "asgi", "--port", "0",
+                "--lifespan", "on", "--lifespan-timeout", "10", "--ready-json"]
+        async with self.child(argv) as p:
+            await self.wait_event("startup-wait")
+            self.stop(p)
+            out, err = await asyncio.wait_for(p.communicate(), 8)
+            self.assertEqual((p.returncode, out, err), (0, b"", b""))
+        self.assertIn("startup-cancelled", self.read_events())
 
     async def test_import_errors_and_failed_start_return_nonzero(self):
         for target in ("missing_fixture:app", "fixture_app:absent"):
