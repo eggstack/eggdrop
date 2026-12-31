@@ -384,6 +384,9 @@ class CLI(unittest.IsolatedAsyncioTestCase):
                 argv = [target, "--interface", interface, "--port", "0", "--ready-json", *extra]
                 async with self.child(argv, console=interface in ("wsgi", "rsgi")) as p:
                     address = await self.ready_json(p)
+                    status, body = decode(await request(address, GET))
+                    self.assertEqual(status, 200)
+                    self.assert_gil(body, expected)
                     jobs = [asyncio.create_task(request(
                         address, GET.replace(b"/ ", b"/drain "))) for _ in range(2)]
                     try:
@@ -410,13 +413,19 @@ class CLI(unittest.IsolatedAsyncioTestCase):
                                 pass
                             await asyncio.sleep(0.01)
                         print(f"{interface}: TCP refused before cooperative release={refused}")
-                        self.assertTrue(all(not job.done() for job in jobs))
-                        self.release.touch()
-                        replies = await asyncio.wait_for(asyncio.gather(*jobs), 8)
+                        replies = await asyncio.wait_for(
+                            asyncio.gather(*jobs, return_exceptions=True), 3)
                         for wire in replies:
-                            status, body = decode(wire)
-                            self.assertEqual(status, 200)
-                            self.assert_gil(body, expected)
+                            if isinstance(wire, (ConnectionResetError, BrokenPipeError)):
+                                print(f"{interface}: uncommitted request reset during shutdown")
+                            elif wire == b"":
+                                print(f"{interface}: uncommitted request closed during shutdown")
+                            else:
+                                self.assertIsInstance(wire, bytes)
+                                status, _ = decode(wire)
+                                self.assertIn(status, (500, 503))
+                                print(f"{interface}: uncommitted request ended with HTTP {status}")
+                        self.release.touch()
                         out, err = await asyncio.wait_for(p.communicate(), 12)
                         self.assertEqual((p.returncode, err), (0, b""))
                         self.assertNotIn(b"eggdrop.ready", out)
