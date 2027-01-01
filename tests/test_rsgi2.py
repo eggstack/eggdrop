@@ -13,6 +13,7 @@ from eggdrop.rsgi import ProtocolClosed, ProtocolError
 from test_rsgi import GET, post
 from test_examples import decode
 from test_wire import request
+from test_streaming import read_chunk, small_receive_window
 
 
 def get(path):
@@ -174,3 +175,159 @@ class RSGI2Tests(unittest.IsolatedAsyncioTestCase):
                     b"Upgrade: websocket\r\nSec-WebSocket-Version: 13\r\n"
                     b"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n")
             self.assertNotEqual(decode(await request(server.address, wire))[0], 101)
+
+    async def test_writer_abort_truncates_and_keeps_application_admission(self):
+        for known in (False, True):
+            with self.subTest(known_length=known):
+                abort_now = threading.Event()
+                aborted = threading.Event()
+                release = threading.Event()
+                outcome = []
+
+                async def app(scope, proto):
+                    if scope.path == "/health":
+                        proto.write_str(200, [], "ok")
+                        return
+                    headers = [("content-length", "6")] if known else []
+                    tx = proto.writer(200, headers)
+                    await tx.write_bytes(b"abc")
+                    while not abort_now.is_set():
+                        await asyncio.sleep(0.005)
+                    outcome.append(tx.abort())
+                    outcome.append(tx.abort())
+                    with self.assertRaises(ProtocolClosed):
+                        await tx.write_bytes(b"def")
+                    aborted.set()
+                    while not release.is_set():
+                        await asyncio.sleep(0.005)
+
+                async with RSGIServer(app, port=0, max_tasks=1, rsgi_version="2.0") as server:
+                    reader, writer = await asyncio.open_connection(*server.address)
+                    try:
+                        writer.write(GET)
+                        await writer.drain()
+                        head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 3)
+                        self.assertIn(b"200", head)
+                        if known:
+                            self.assertIn(b"content-length: 6", head.lower())
+                            self.assertEqual(await asyncio.wait_for(reader.readexactly(3), 3), b"abc")
+                        else:
+                            self.assertIn(b"transfer-encoding: chunked", head.lower())
+                            self.assertEqual(await read_chunk(reader), b"abc")
+                        abort_now.set()
+                        self.assertEqual(await asyncio.wait_for(reader.read(), 5), b"")
+                        self.assertTrue(await asyncio.to_thread(aborted.wait, 3))
+                        self.assertEqual(outcome, [True, False])
+                        self.assertEqual(server.admission.owned, 1)
+                        self.assertEqual(decode(await request(server.address, get(b"/health")))[0], 503)
+                    finally:
+                        abort_now.set()
+                        release.set()
+                        writer.close()
+                        await writer.wait_closed()
+                    async with asyncio.timeout(5):
+                        while server.admission.owned:
+                            await asyncio.sleep(0.01)
+                    self.assertEqual(decode(await request(server.address, get(b"/health"))),
+                                     (200, b"ok"))
+
+    async def test_writer_abort_refuses_final_handoff_and_suppressed_body(self):
+        seen = threading.Event()
+        outcome = threading.Event()
+        results = []
+
+        async def app(scope, proto):
+            if scope.path == "/full":
+                tx = proto.writer(200, [("content-length", "3")])
+                await tx.write_bytes(b"abc")
+                while not seen.is_set():
+                    await asyncio.sleep(0.005)
+                results.append(tx.abort())
+                results.append(tx.abort())
+                outcome.set()
+            elif scope.path == "/zero":
+                tx = proto.writer(200, [("content-length", "0")])
+                self.assertFalse(tx.abort())
+            else:
+                tx = proto.writer(200 if scope.method == "HEAD" else 204, [])
+                await tx.write_bytes(b"a")
+                self.assertFalse(tx.abort())
+                await tx.write_bytes(b"bc")
+
+        async with RSGIServer(app, port=0, rsgi_version="2.0") as server:
+            reader, writer = await asyncio.open_connection(*server.address)
+            try:
+                writer.write(get(b"/full"))
+                await writer.drain()
+                head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 3)
+                self.assertIn(b"content-length: 3", head.lower())
+                self.assertEqual(await asyncio.wait_for(reader.readexactly(3), 3), b"abc")
+                seen.set()
+                self.assertTrue(await asyncio.to_thread(outcome.wait, 3))
+                self.assertEqual(results, [False, False])
+                self.assertEqual(await asyncio.wait_for(reader.read(), 3), b"")
+            finally:
+                seen.set()
+                writer.close()
+                await writer.wait_closed()
+            self.assertEqual(decode(await request(server.address, get(b"/zero"))), (200, b""))
+            self.assertEqual(decode(await request(server.address, get(b"/empty"))), (204, b""))
+            head = await request(server.address, GET.replace(b"GET ", b"HEAD ", 1))
+            headers, body = head.split(b"\r\n\r\n", 1)
+            self.assertIn(b"content-length: 3", headers.lower())
+            self.assertEqual(body, b"")
+
+    async def test_writer_abort_wakes_bounded_pending_writes(self):
+        aborted = threading.Event()
+        outcome = []
+
+        async def app(scope, proto):
+            if scope.path == "/health":
+                proto.write_str(200, [], "ok")
+                return
+            tx = proto.writer(200, [])
+            piece = b"x" * 65536
+
+            async def fill():
+                for _ in range(512):
+                    await tx.write_bytes(piece)
+
+            first = asyncio.create_task(fill())
+            second = None
+            try:
+                async with asyncio.timeout(8):
+                    while tx._inner._pending_writable is None or tx._inner._pending_writable.is_set():
+                        self.assertFalse(first.done())
+                        await asyncio.sleep(0)
+                second = asyncio.create_task(tx.write_bytes(b"second"))
+                await asyncio.sleep(0)
+                self.assertFalse(first.done())
+                self.assertFalse(second.done())
+                outcome.append(tx.abort())
+                for task in (first, second):
+                    with self.assertRaises(ProtocolClosed):
+                        await asyncio.wait_for(task, 3)
+                outcome.append(tx.abort())
+                aborted.set()
+            finally:
+                for task in (first, second):
+                    if task is not None and not task.done():
+                        task.cancel()
+                        await asyncio.gather(task, return_exceptions=True)
+
+        async with RSGIServer(app, port=0, max_tasks=1, rsgi_version="2.0") as server:
+            _, writer = await small_receive_window(server.address)
+            try:
+                writer.transport.pause_reading()
+                writer.write(GET)
+                await writer.drain()
+                self.assertTrue(await asyncio.to_thread(aborted.wait, 12))
+                self.assertEqual(outcome, [True, False])
+                writer.transport.abort()
+            finally:
+                writer.close()
+                await writer.wait_closed()
+            async with asyncio.timeout(5):
+                while server.admission.owned:
+                    await asyncio.sleep(0.01)
+            self.assertEqual(decode(await request(server.address, get(b"/health"))), (200, b"ok"))

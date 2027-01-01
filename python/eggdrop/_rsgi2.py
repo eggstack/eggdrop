@@ -37,7 +37,7 @@ class HTTPProtocol2:
         self._inner.response_file_range(status, headers, file, start, end)
 
     def writer(self, status=200, headers=()):
-        return HTTPWriter(self._inner.response_stream(status, headers))
+        return HTTPWriter(self._inner.response_stream(status, headers, abortable=True))
 
 
 class HTTPReader:
@@ -72,6 +72,9 @@ class HTTPWriter:
 
     def __init__(self, stream):
         self._inner = stream
+
+    def abort(self):
+        return self._inner._abort()
 
     async def write_bytes(self, data):
         await self._inner.send_bytes(data)
