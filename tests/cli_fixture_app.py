@@ -210,3 +210,10 @@ def _monitor_stop():
 # Windows hosted runners do not always provide a shared console.
 if os.name == "nt":
     threading.Thread(target=_monitor_stop, daemon=True).start()
+
+
+async def rsgi2(scope, proto):
+    if scope.rsgi_version != "2.0":
+        raise AssertionError("wrong RSGI version")
+    await proto.read()
+    proto.write_bytes(200, [("content-type", "application/json")], payload("rsgi2"))

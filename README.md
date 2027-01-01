@@ -53,7 +53,7 @@ reserves a loopback socket before application startup.
 - [Supported behavior and limits](docs/reference/limits.md)
 - [Contributing and testing](docs/contributing.md)
 
-RSGI 2.0, TLS, HTTP/2, HTTP/3 and public deployment are not supported in the current version.
+An opt-in [RSGI 2.0 HTTP preview](docs/guides/rsgi.md#rsgi-20-http-preview) is available; RSGI 1.6 remains the default. Full RSGI 2.0 conformance, TLS, HTTP/2, HTTP/3 and public deployment are not supported in the current version.
 
 ## License
 
