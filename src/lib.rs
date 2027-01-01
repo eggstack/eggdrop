@@ -1,10 +1,12 @@
 //! Bounded HTTP/1.1 application bridge.
 mod admission;
+mod authority;
 mod limits;
 mod listener;
 mod websocket;
 
 use admission::{Admission, AdmissionSnapshot};
+use authority::HeaderProjection;
 use limits::RuntimeLimits;
 use listener::PreboundListener;
 
@@ -713,6 +715,12 @@ impl Service for Bridge {
 
     fn call(&self, request: Request) -> ServiceFuture<'_> {
         Box::pin(async move {
+            let projection = HeaderProjection::new(
+                request.head(),
+                self.limits.max_request_header_fields,
+                self.limits.max_request_header_bytes,
+            )
+            .map_err(|(status, message)| ServiceError::rejected(status, message))?;
             let (permit, _dispatch) = self.admission.acquire_http()?;
             let (head, body, connection, lifecycle) = request.into_parts_with_lifecycle();
             let (read_requests, reads) = mpsc::channel(1);
@@ -743,10 +751,10 @@ impl Service for Bridge {
                     spec.set_item("client", address(connection.remote_addr))?;
                     spec.set_item("server", address(connection.local_addr))?;
                     let headers = PyList::empty(py);
-                    for entry in head.headers().iter() {
+                    for (name, value) in projection.iter(&head) {
                         headers.append((
-                            PyBytes::new(py, entry.name.as_str().to_ascii_lowercase().as_bytes()),
-                            PyBytes::new(py, entry.value.as_bytes()),
+                            PyBytes::new(py, name.to_ascii_lowercase().as_bytes()),
+                            PyBytes::new(py, value),
                         ))?;
                     }
                     spec.set_item("headers", headers)?;
