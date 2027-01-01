@@ -1,5 +1,6 @@
 use super::*;
 use eggserve_primitives::header_block::HeaderBlock;
+use eggserve_primitives::Scheme;
 use eggserve_server::tunnel::{TunnelCapability, TunnelIo, TunnelKind};
 use futures_util::{SinkExt, StreamExt};
 use tokio_tungstenite::tungstenite::{
@@ -313,7 +314,13 @@ impl Bridge {
                     "query_string",
                     PyBytes::new(py, head.target().query_bytes().unwrap_or_default()),
                 )?;
-                scope.set_item("scheme", "ws")?;
+                scope.set_item(
+                    "scheme",
+                    match connection.scheme {
+                        Scheme::Http => "ws",
+                        Scheme::Https => "wss",
+                    },
+                )?;
                 scope.set_item("client", address(connection.remote_addr))?;
                 scope.set_item("server", address(connection.local_addr))?;
                 let headers = PyList::empty(py);
