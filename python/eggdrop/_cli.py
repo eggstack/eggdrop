@@ -46,6 +46,8 @@ def _parser():
     parser.add_argument("--interface",
                         choices=("asgi", "asgi-threaded", "wsgi", "rsgi"),
                         help="application interface; asgi uses one serving loop")
+    parser.add_argument("--rsgi-version", choices=("1.6", "2.0"),
+                        help="RSGI version (2.0 HTTP preview; default: 1.6)")
     parser.add_argument("--factory", action=argparse.BooleanOptionalAction, default=None,
                         help="synchronous zero-argument factory (asgi-threaded or rsgi)")
     parser.add_argument("--host", help="numeric loopback IP (default: 127.0.0.1)")
@@ -74,7 +76,7 @@ def _parser():
 
 _SERVER_TYPES = {
     "target": str, "interface": str, "factory": bool, "host": str, "port": int,
-    "workers": int, "max_tasks": int, "lifespan": str,
+    "workers": int, "max_tasks": int, "lifespan": str, "rsgi_version": str,
     "lifespan_timeout": float, "lifecycle_timeout": float, "ready_json": bool,
     "graceful_shutdown_timeout": float, "proxy_peer": str, "proxy_token_env": str,
 }
@@ -151,6 +153,8 @@ def _validate(parser, args):
         args.lifespan is not None or args.lifespan_timeout is not None
     ):
         parser.error("ASGI lifespan options require asgi or asgi-threaded")
+    if args.rsgi_version is not None and (args.interface != "rsgi" or args.rsgi_version not in ("1.6", "2.0")):
+        parser.error("--rsgi-version requires rsgi and version 1.6 or 2.0")
     if args.interface != "rsgi" and args.lifecycle_timeout is not None:
         parser.error("--lifecycle-timeout requires rsgi")
 
@@ -198,7 +202,8 @@ def _make_server(args, config):
     if args.interface == "rsgi":
         timeout = 10.0 if args.lifecycle_timeout is None else args.lifecycle_timeout
         return RSGIServer(app, workers=workers, app_factory=args.factory,
-                          max_tasks=max_tasks, lifecycle_timeout=timeout, **shared)
+                          max_tasks=max_tasks, lifecycle_timeout=timeout,
+                          rsgi_version=args.rsgi_version or "1.6", **shared)
     lifespan = args.lifespan or "auto"
     timeout = 10.0 if args.lifespan_timeout is None else args.lifespan_timeout
     asgi = {**shared, "max_tasks": max_tasks, "lifespan": lifespan, "lifespan_timeout": timeout}

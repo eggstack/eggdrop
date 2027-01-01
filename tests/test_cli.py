@@ -125,6 +125,26 @@ class CLI(unittest.IsolatedAsyncioTestCase):
             "gil_at_request": not free_threaded,
         })
 
+    async def test_rsgi2_cli_and_toml_selector(self):
+        config = self.directory / "rsgi2.toml"
+        config.write_text('[server]\ninterface = "rsgi"\nrsgi_version = "2.0"\n'
+                          'target = "fixture_app:rsgi2"\nport = 0\n', encoding="utf-8")
+        for args in (["fixture_app:rsgi2", "--interface", "rsgi", "--rsgi-version", "2.0", "--port", "0"],
+                     ["--config", str(config)]):
+            async with self.child(args) as process:
+                address = await self.ready(process, "rsgi")
+                status, data = decode(await request(address, GET))
+                self.assertEqual(status, 200)
+                self.assert_gil(data, "rsgi2")
+                self.stop(process)
+                await asyncio.wait_for(process.wait(), 10)
+                self.assertEqual(process.returncode, 0)
+        self.events.unlink(missing_ok=True)
+        code, _, err = await self.result(["fixture_app:rsgi2", "--interface", "asgi", "--rsgi-version", "2.0"])
+        self.assertNotEqual(code, 0)
+        self.assertIn(b"--rsgi-version requires rsgi", err)
+        self.assertFalse(self.events.exists())
+
     async def test_help_console_and_version(self):
         for console in (False, True):
             code, out, err = await self.result(["--help"], console=console)

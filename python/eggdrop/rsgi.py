@@ -1,8 +1,8 @@
-"""RSGI 1.6 interfaces over the native EggServe bridge."""
+"""Versioned RSGI interfaces over the native EggServe bridge."""
 import asyncio
 from collections.abc import Mapping
 import contextlib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import inspect
 import os
 import threading
@@ -368,6 +368,7 @@ class _HTTPStream:
 
 
 class _RSGIOwner(Server):
+    _rsgi_version = "1.6"
     async def _run_websocket(self, raw_scope, responder, disconnected):
         from ._rsgi_websocket import run_websocket
         await run_websocket(self, raw_scope, responder, disconnected)
@@ -380,7 +381,12 @@ class _RSGIOwner(Server):
 
         async def invoke():
             try:
-                await self.app(Scope._from_raw(raw_scope), protocol)
+                scope = Scope._from_raw(raw_scope)
+                if self._rsgi_version == "2.0":
+                    from ._rsgi2 import HTTPProtocol2
+                    await self.app(replace(scope, rsgi_version="2.0"), HTTPProtocol2(protocol))
+                else:
+                    await self.app(scope, protocol)
             except BaseException as error:
                 if isinstance(error, (Exception, asyncio.CancelledError)):
                     raise
@@ -444,6 +450,7 @@ class _RSGIWorker(_Worker):
                 raise TypeError("RSGI application must be callable")
             self.owner = _RSGIOwner(handler, lifespan="off", limits=self.supervisor.limits)
             self.owner._loop = self.loop
+            self.owner._rsgi_version = self.supervisor.rsgi_version
             self._hook(target, "__rsgi_init__")
             initialized = True
             self.ready.set_result(None)
@@ -473,7 +480,7 @@ class _RSGIWorker(_Worker):
     def _hook(self, target, name):
         hook = getattr(target, name, None)
         if hook is not None:
-            result = hook(self.loop)
+            result = hook() if self.supervisor.rsgi_version == "2.0" else hook(self.loop)
             if inspect.isawaitable(result):
                 if inspect.iscoroutine(result):
                     result.close()
@@ -496,14 +503,18 @@ class _RSGIWorker(_Worker):
 
 
 class RSGIServer(ThreadedServer):
-    """Serve RSGI 1.6 HTTP and WebSocket applications on loop threads."""
+    """Serve RSGI 1.6, or the opt-in RSGI 2.0 HTTP preview."""
 
     _websockets = True
     _http_duplex = False
 
     def __init__(self, app, *, workers=1, app_factory=False, host=_UNSET,
                  port=_UNSET, max_tasks=16, lifecycle_timeout=10.0, limits=None, listener=None,
-                 graceful_shutdown_timeout=0, proxy_policy=None):
+                 graceful_shutdown_timeout=0, proxy_policy=None, rsgi_version="1.6"):
+        if type(rsgi_version) is not str or rsgi_version not in ("1.6", "2.0"):
+            raise ValueError("rsgi_version must be 1.6 or 2.0")
+        self._rsgi_version = rsgi_version
+        self._websockets = rsgi_version == "1.6"
         if app_factory:
             factory = app
         else:
@@ -514,6 +525,10 @@ class RSGIServer(ThreadedServer):
                          port=port, max_tasks=max_tasks, lifespan="off",
                          lifespan_timeout=lifecycle_timeout, limits=limits, listener=listener,
                          graceful_shutdown_timeout=graceful_shutdown_timeout, proxy_policy=proxy_policy)
+
+    @property
+    def rsgi_version(self):
+        return self._rsgi_version
 
     def _create_worker(self, index):
         return _RSGIWorker(self, index)

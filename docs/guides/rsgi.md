@@ -1,6 +1,6 @@
 # RSGI applications
 
-`eggdrop.RSGIServer` implements a bounded HTTP/1.1 and WebSocket subset of [RSGI 1.6](https://github.com/emmett-framework/granian/blob/1dea08ec6331c17fbbc6ef6c4a4b92847878fc98/docs/spec/RSGI.md), the interface used by the pinned Granian 2.8.10 reference. RSGI 2.0 uses a different interface and is not currently supported.
+`eggdrop.RSGIServer` implements a bounded HTTP/1.1 and WebSocket subset of [RSGI 1.6](https://github.com/emmett-framework/granian/blob/1dea08ec6331c17fbbc6ef6c4a4b92847878fc98/docs/spec/RSGI.md), the interface used by the pinned Granian 2.8.10 reference. The separate opt-in RSGI 2.0 HTTP preview is described below; 1.6 remains the default.
 
 A coroutine accepts a typed scope and protocol. Unlike ASGI, response methods are synchronous, while body reads and stream sends are awaitable.
 
@@ -112,3 +112,20 @@ Application objects may expose `__rsgi__` in preference to their default callabl
 Free-threaded CPython plus compatible dependencies support CPU parallelism across workers. Use the [installation guide](../installation.md) and [configuration reference](../reference/configuration.md).
 
 [Limits](../reference/limits.md)
+
+## RSGI 2.0 HTTP preview
+
+Select `RSGIServer(app, rsgi_version="2.0")`, or run the [example](../../examples/rsgi2_app.py) from the examples directory:
+
+```sh
+eggdrop --interface rsgi --rsgi-version 2.0 rsgi2_app:app
+```
+
+The equivalent TOML setting is `[server]` with `interface = "rsgi"` and `rsgi_version = "2.0"`. This preview follows the asyncio binding in [RSGI 2.0](https://github.com/emmett-framework/granian/blob/d302e8a135171a688036aebc3feb1ca288e2d5f7/docs/spec/RSGI.md), not the older calling convention.
+
+- `await protocol.read()` reads the bounded whole body; `protocol.reader()` returns a reader whose `await reader.read()` yields `(bytes, eof)` and which supports async iteration. Body consumption is exclusive.
+- `await protocol.watch()` observes disconnect while the request is active; cancel a separate watcher when the response is sent.
+- `write`, `write_str`, `write_bytes`, `write_file`, and `write_file_range` commit synchronously through the same response validation and trusted-file policy as 1.6. `writer` starts a bounded response stream with awaitable `write_bytes` and `write_str`.
+- Optional `__rsgi_init__()` and `__rsgi_del__()` are synchronous no-argument hooks on their existing worker owner. Scope reports `rsgi_version == "2.0"`.
+
+This is an HTTP/1 preview, not full RSGI 2.0 conformance. Explicit writer abort, the split WebSocket reader/writer and close-code contract, callback bindings and other Python runtimes are not implemented; WebSocket upgrades are not accepted in this profile. Native TLS, HTTP/2 and HTTP/3 are unchanged and not enabled. Existing request, response, admission and shutdown restrictions still apply.
