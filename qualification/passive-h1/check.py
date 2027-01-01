@@ -132,7 +132,7 @@ struct NativeServer""")
         for name in ("eggserve-core", "eggserve-server", "eggserve-primitives", "eggserve-static", "eggnet-tls"):
             rows = [p for p in lock["package"] if p["name"] == name]
             assert len(rows) == 1 and "source" not in rows[0], (name, rows)
-        graph = subprocess.check_output(["cargo", "tree", "--locked", "-e", "normal,build"], cwd=work, text=True, encoding="utf-8")
+        graph = subprocess.check_output(["cargo", "tree", "--locked", "--charset", "ascii", "-e", "normal,build"], cwd=work, text=True, encoding="utf-8")
         assert "eggserve-h3 v" not in graph and "h2 v" not in graph, graph
         print(graph, flush=True)
         run("cargo", "build", "--locked", "--bin", "rehearsal_client", cwd=work)
