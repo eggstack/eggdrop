@@ -594,7 +594,11 @@ impl Responder {
         self.start_stream_inner(status, headers, false)
     }
 
-    fn start_abortable_stream(&self, status: u16, headers: Vec<(Vec<u8>, Vec<u8>)>) -> PyResult<()> {
+    fn start_abortable_stream(
+        &self,
+        status: u16,
+        headers: Vec<(Vec<u8>, Vec<u8>)>,
+    ) -> PyResult<()> {
         self.start_stream_inner(status, headers, true)
     }
 
@@ -611,7 +615,12 @@ impl Responder {
             .writable
             .lock()
             .map_err(|_| PyRuntimeError::new_err("stream wake state poisoned"))?;
-        if !producer.state.abortable.as_ref().is_some_and(StreamTerminal::abort) {
+        if !producer
+            .state
+            .abortable
+            .as_ref()
+            .is_some_and(StreamTerminal::abort)
+        {
             return Ok(false);
         }
         let callback = writable.take();

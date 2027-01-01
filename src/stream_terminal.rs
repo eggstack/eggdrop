@@ -10,7 +10,11 @@ pub(crate) struct StreamTerminal(AtomicU8);
 
 impl StreamTerminal {
     pub(crate) fn new(exhausted: bool) -> Self {
-        Self(AtomicU8::new(if exhausted { FINAL_HANDED_OFF } else { OPEN }))
+        Self(AtomicU8::new(if exhausted {
+            FINAL_HANDED_OFF
+        } else {
+            OPEN
+        }))
     }
 
     fn transition(&self, next: u8) -> bool {
