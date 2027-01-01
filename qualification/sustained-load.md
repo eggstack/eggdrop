@@ -22,8 +22,10 @@ separate from each repeated burst: two fast and two slow requests are admitted
 and held, a fifth receives an exact 503, then fast requests finish while the
 slow pair remains held, all four permits recover, and a new request succeeds.
 The final active request drains after admission seals; the new request is
-refused and the listener and named Python workers terminate. Native
-admission deltas, typed completion, application counts, payloads and GIL-off
+refused and the listener and named Python workers terminate. Because each holder is precommit, EggServe's service cap refuses the burst's
+fifth request before native application admission, so the native rejection
+counter remains zero; wire 503s are counted separately. The sealed request
+also stays outside application-rejection accounting. Native admission deltas, typed completion, application counts, payloads and GIL-off
 assertions are correctness gates. Timeouts fail rather than report partial
 success; an unsuccessful child produces its actual stderr/stdout in CI.
 

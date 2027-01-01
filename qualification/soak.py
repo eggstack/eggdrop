@@ -281,7 +281,8 @@ async def soak(interface, bursts, hold):
             await until(lambda: native.admission.owned == 0 and work.counts()[0] == 0,
                         "recovery cleanup")
             assert native.admission.http_admitted == WARMUP + 5 * (index + 1)
-            assert native.admission.http_rejected == index + 1
+            # EggServe's precommit service cap rejects before native app admission.
+            assert native.admission.http_rejected == 0
             if index in (0, bursts // 2, bursts - 1):
                 sample(f"idle_{index}", native)
         await asyncio.sleep(0.25)
@@ -299,7 +300,7 @@ async def soak(interface, bursts, hold):
         await asyncio.wait_for(asyncio.shield(shutdown), 15)
         assert native.application_drained and native.finished and native.admission.owned == 0
         assert native.admission.http_admitted == WARMUP + 5 * bursts + 1
-        assert native.admission.http_rejected == bursts
+        assert native.admission.http_rejected == 0
         assert work.counts()[:4] == (0, CONCURRENCY, WARMUP + 5 * bursts + 1, WARMUP + 5 * bursts + 1)
         try:
             async with asyncio.timeout(2):
@@ -317,6 +318,7 @@ async def soak(interface, bursts, hold):
         return {"adapter": interface, "python": sys.version, "platform": platform.platform(),
                 "free_threaded": ft, "wheel": importlib.metadata.version("eggdrop"),
                 "concurrency": CONCURRENCY, "bursts": bursts, "slow_hold_seconds": hold,
+                "expected_wire_503": len(latencies["overload"]) + len(latencies["sealed"]),
                 "application_counts": work.counts(), "latency": {
                     key: latency_summary(value) for key, value in latencies.items()},
                 "measurements": measurements, "unexpected_errors": 0}

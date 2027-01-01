@@ -21,5 +21,6 @@ class SustainedLoad(unittest.TestCase):
                 self.assertEqual(record["bursts"], 20)
                 self.assertEqual(record["concurrency"], 4)
                 self.assertEqual(record["unexpected_errors"], 0)
+                self.assertEqual(record["expected_wire_503"], 21)
                 self.assertEqual(record["application_counts"][:4], [0, 4, 109, 109])
                 print("EGGDROP_SOAK " + json.dumps(record, sort_keys=True), flush=True)
