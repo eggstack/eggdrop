@@ -1,8 +1,11 @@
 """Native demand-driven request streaming over real HTTP/1.1 sockets."""
 import asyncio
+import queue
+import sys
+import sysconfig
 import unittest
 
-from eggdrop import Server
+from eggdrop import Server, ThreadedServer
 from test_wire import request
 
 GET = b"GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
@@ -18,6 +21,79 @@ async def read_head(reader):
 
 
 class UploadTest(unittest.IsolatedAsyncioTestCase):
+    async def test_request_terminal_signal_does_not_allocate_wait_tasks_per_chunk(self):
+        payload = b"x" * (512 * 1024 + 7)
+        completed = queue.Queue()
+
+        async def app(scope, receive, send):
+            if sysconfig.get_config_var("Py_GIL_DISABLED"):
+                self.assertFalse(sys._is_gil_enabled())
+            loop = asyncio.get_running_loop()
+            previous_factory = loop.get_task_factory()
+            wait_tasks = 0
+            received = bytearray()
+            events = 0
+
+            def count_waits(loop, coroutine, **kwargs):
+                nonlocal wait_tasks
+                if getattr(coroutine, "__qualname__", "") == "Event.wait":
+                    wait_tasks += 1
+                if previous_factory is not None:
+                    return previous_factory(loop, coroutine, **kwargs)
+                return asyncio.Task(coroutine, loop=loop, **kwargs)
+
+            loop.set_task_factory(count_waits)
+            try:
+                while True:
+                    event = await receive()
+                    self.assertEqual(event["type"], "http.request")
+                    received.extend(event["body"])
+                    events += 1
+                    if not event["more_body"]:
+                        break
+            finally:
+                loop.set_task_factory(previous_factory)
+
+            # Cancel one post-EOF wait, then prove the next waiter still
+            # observes response completion rather than a canceled signal.
+            waiting = asyncio.create_task(receive())
+            await asyncio.sleep(0)
+            self.assertFalse(waiting.done())
+            waiting.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await waiting
+            next_waiter = asyncio.create_task(receive())
+            try:
+                await asyncio.sleep(0)
+                self.assertFalse(next_waiter.done())
+                await send_reply(send)
+                self.assertEqual(
+                    await asyncio.wait_for(next_waiter, 3),
+                    {"type": "http.disconnect"},
+                )
+                self.assertEqual(await receive(), {"type": "http.disconnect"})
+            finally:
+                if not next_waiter.done():
+                    next_waiter.cancel()
+                    await asyncio.gather(next_waiter, return_exceptions=True)
+            completed.put((bytes(received), events, wait_tasks))
+
+        wire = (b"POST / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: " +
+                str(len(payload)).encode() + b"\r\n\r\n" + payload)
+        for server_type, options in ((Server, {}), (ThreadedServer, {"workers": 1})):
+            with self.subTest(server=server_type.__name__):
+                async with server_type(app, port=0, max_tasks=1, lifespan="off", **options) as server:
+                    for _ in range(3):
+                        self.assertIn(b"200", await request(server.address, wire))
+                        received, events, wait_tasks = await asyncio.to_thread(completed.get, True, 5)
+                        self.assertEqual(received, payload)
+                        self.assertGreaterEqual(events, 10)
+                        self.assertEqual(wait_tasks, 0, "upload reads must not spawn terminal wait tasks")
+                        async with asyncio.timeout(5):
+                            while server.admission.owned:
+                                await asyncio.sleep(0.01)
+                        self.assertEqual(server.admission.available, 1)
+
     async def test_first_chunk_before_upload_finishes(self):
         first = asyncio.Event()
         all_data = bytearray()

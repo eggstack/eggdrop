@@ -116,12 +116,13 @@ class Server:
         if self._closing or responder.closed:
             return
         disconnected = asyncio.Event()
-        receive_done = asyncio.Event()
+        receive_done = self._loop.create_future()
         loop = self._loop
 
         def mark_disconnected():
             disconnected.set()
-            receive_done.set()
+            if not receive_done.done():
+                receive_done.set_result(None)
         # Registration observes an earlier native disconnect.
         if not responder.register_disconnect(
             lambda: loop.call_soon_threadsafe(mark_disconnected)
@@ -170,10 +171,10 @@ class Server:
         async def receive():
             nonlocal request_delivered, pending_read
             async with receive_lock:
-                if ended or responder.closed or receive_done.is_set():
+                if ended or responder.closed or receive_done.done():
                     return {"type": "http.disconnect"}
                 if request_delivered:
-                    await receive_done.wait()
+                    await asyncio.shield(receive_done)
                     return {"type": "http.disconnect"}
                 if pending_read is None:
                     future = self._loop.create_future()
@@ -187,28 +188,24 @@ class Server:
 
                     if not responder.request_read(notify):
                         if self._defer_abandoned_receive:
-                            await receive_done.wait()
+                            await asyncio.shield(receive_done)
                         return {"type": "http.disconnect"}
                     pending_read = future
-                # asyncio.wait leaves the pending native read intact on cancellation.
-                stop = asyncio.create_task(receive_done.wait())
-                try:
-                    await asyncio.wait({pending_read, stop}, return_when=asyncio.FIRST_COMPLETED)
-                    if receive_done.is_set() or responder.closed:
-                        return {"type": "http.disconnect"}
-                    kind, chunk = pending_read.result()
-                    pending_read = None
-                    if kind == "abandoned":
-                        # Response commitment may abandon upload without closing the peer.
-                        if self._defer_abandoned_receive:
-                            await receive_done.wait()
-                        return {"type": "http.disconnect"}
-                    if kind == "disconnect":
-                        return {"type": "http.disconnect"}
-                    request_delivered = kind == "eof"
-                    return {"type": "http.request", "body": chunk, "more_body": not request_delivered}
-                finally:
-                    stop.cancel()
+                # Neither request-lifetime future is canceled by an interrupted receive.
+                await asyncio.wait({pending_read, receive_done}, return_when=asyncio.FIRST_COMPLETED)
+                if receive_done.done() or responder.closed:
+                    return {"type": "http.disconnect"}
+                kind, chunk = pending_read.result()
+                pending_read = None
+                if kind == "abandoned":
+                    # Response commitment may abandon upload without closing the peer.
+                    if self._defer_abandoned_receive:
+                        await asyncio.shield(receive_done)
+                    return {"type": "http.disconnect"}
+                if kind == "disconnect":
+                    return {"type": "http.disconnect"}
+                request_delivered = kind == "eof"
+                return {"type": "http.request", "body": chunk, "more_body": not request_delivered}
 
         async def send(event):
             async with send_lock:
@@ -271,7 +268,8 @@ class Server:
                         responder.complete(status, headers, bytes(data))
                     # Wire completion does not release application ownership.
                     ended = True
-                    receive_done.set()
+                    if not receive_done.done():
+                        receive_done.set_result(None)
             else:
                 raise RuntimeError("unsupported or out-of-order ASGI event")
 
@@ -310,6 +308,8 @@ class Server:
                     interrupted = True
             if pending_read is not None and not pending_read.done():
                 pending_read.cancel()
+            if not receive_done.done():
+                receive_done.set_result(None)
             responder.release_app()
             if interrupted:
                 raise asyncio.CancelledError

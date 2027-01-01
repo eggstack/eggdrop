@@ -20,7 +20,7 @@ EggDrop is currently loopback-only HTTP/1.1, using EggServe's native parser, fra
 | WebSocket send completion timeout | 10 seconds |
 | Native graceful shutdown timeout | 3 seconds |
 
-ASGI streaming retains one demand-driven upload reader through response commitment. The existing request body limit and native body-read deadline still apply; unread input is abandoned on final response.
+ASGI streaming retains one demand-driven upload reader through response commitment. The existing request body limit and native body-read deadline still apply; unread input is abandoned on final response. Interrupting an ASGI receive leaves its outstanding native demand intact for the next receive. Upload reads reuse one request-lifetime completion signal; canceling a waiter does not cancel that signal.
 
 The `Limits` configuration object can change connection, request-body/header, buffered response/header, WebSocket message/frame and selected deadline bounds, within the ranges in the [configuration reference](configuration.md). All four server classes share these per-listener limits; app admission remains independently bounded.
 
