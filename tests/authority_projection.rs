@@ -2,7 +2,9 @@
 mod authority;
 
 use authority::HeaderProjection;
-use eggserve_primitives::{Authority, HeaderBlock, HttpVersion, Method, RequestHead, RequestTarget};
+use eggserve_primitives::{
+    Authority, HeaderBlock, HttpVersion, Method, RequestHead, RequestTarget,
+};
 
 fn head(version: HttpVersion, authority: Option<&str>, fields: &[(&str, &[u8])]) -> RequestHead {
     let mut headers = HeaderBlock::new();
@@ -87,19 +89,9 @@ fn projected_field_and_octet_limits_are_inclusive() {
     for version in [HttpVersion::Http2, HttpVersion::Http3] {
         let request = head(version, Some("a.test"), &[("x", b"y")]);
         assert!(HeaderProjection::new(&request, 2, 12).is_ok());
-        assert_eq!(
-            HeaderProjection::new(&request, 1, 12).unwrap_err().0,
-            431
-        );
-        assert_eq!(
-            HeaderProjection::new(&request, 2, 11).unwrap_err().0,
-            431
-        );
-        let request = head(
-            version,
-            Some("a.test"),
-            &[("host", b"a.test"), ("x", b"y")],
-        );
+        assert_eq!(HeaderProjection::new(&request, 1, 12).unwrap_err().0, 431);
+        assert_eq!(HeaderProjection::new(&request, 2, 11).unwrap_err().0, 431);
+        let request = head(version, Some("a.test"), &[("host", b"a.test"), ("x", b"y")]);
         assert!(HeaderProjection::new(&request, 2, 12).is_ok());
     }
 }
