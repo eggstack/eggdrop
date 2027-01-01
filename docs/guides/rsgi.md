@@ -59,7 +59,10 @@ be forcibly canceled inside the process.
 ## WebSocket applications
 
 A WebSocket request uses the same application callable with `scope.proto == "ws"`,
-`scope.scheme == "http"` on the current cleartext listener and `scope.method == "GET"`.
+`scope.method == "GET"`, and `scope.scheme == "http"` on the current cleartext listener.
+With an authenticated [reverse proxy](reverse-proxy.md) reporting HTTPS, `scope.scheme`
+is `"https"` while `scope.proto` remains `"ws"`. This is metadata from the trusted proxy,
+not native TLS termination by EggDrop.
 Its protocol object has different methods from HTTP:
 
 ```python
