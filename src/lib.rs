@@ -3,12 +3,14 @@ mod admission;
 mod authority;
 mod limits;
 mod listener;
+mod stream_terminal;
 mod websocket;
 
 use admission::{Admission, AdmissionSnapshot};
 use authority::HeaderProjection;
 use limits::RuntimeLimits;
 use listener::PreboundListener;
+use stream_terminal::StreamTerminal;
 
 use bytes::Bytes;
 use eggserve_primitives::canonical::{
@@ -56,6 +58,13 @@ struct StreamState {
     declared_exhausted: AtomicBool,
     writable: Mutex<Option<Py<PyAny>>>,
     stop_reading: Notify,
+    abortable: Option<StreamTerminal>,
+}
+
+impl StreamState {
+    fn aborted(&self) -> bool {
+        self.abortable.as_ref().is_some_and(StreamTerminal::aborted)
+    }
 }
 
 struct StreamProducer {
@@ -80,6 +89,32 @@ struct StreamConsumer {
     emitted: u64,
 }
 
+impl StreamConsumer {
+    fn aborted_result(&mut self) -> Poll<Option<Result<Bytes, ResponseStreamError>>> {
+        self.terminal = true;
+        self.rx.close();
+        if let Some(guard) = &mut self.guard {
+            guard.armed = false;
+        }
+        Poll::Ready(Some(Err(ResponseStreamError::new(
+            "application aborted response",
+        ))))
+    }
+}
+
+impl Drop for StreamConsumer {
+    fn drop(&mut self) {
+        if let Some(terminal) = &self.state.abortable {
+            terminal.consumer_gone();
+        }
+        if self.state.aborted() {
+            if let Some(guard) = &mut self.guard {
+                guard.armed = false;
+            }
+        }
+    }
+}
+
 impl Stream for StreamConsumer {
     type Item = Result<Bytes, ResponseStreamError>;
 
@@ -87,15 +122,27 @@ impl Stream for StreamConsumer {
         if self.terminal {
             return Poll::Ready(None);
         }
+        if self.state.aborted() {
+            return self.aborted_result();
+        }
         match self.rx.poll_recv(cx) {
             Poll::Ready(Some(chunk)) => {
                 self.emitted += chunk.len() as u64;
                 // Fixed-length transports may stop polling at the declared length, not EOF.
                 if self.expected == Some(self.emitted) {
+                    if let Some(terminal) = &self.state.abortable {
+                        terminal.final_handoff();
+                    }
+                    if self.state.aborted() {
+                        return self.aborted_result();
+                    }
                     self.state.declared_exhausted.store(true, Ordering::Release);
                     if let Some(guard) = &mut self.guard {
                         guard.armed = false;
                     }
+                }
+                if self.state.aborted() {
+                    return self.aborted_result();
                 }
                 let callback = self
                     .state
@@ -109,6 +156,9 @@ impl Stream for StreamConsumer {
                 Poll::Ready(Some(Ok(chunk)))
             }
             Poll::Ready(None) => {
+                if self.state.aborted() {
+                    return self.aborted_result();
+                }
                 self.terminal = true;
                 if self.state.complete.load(Ordering::Acquire) {
                     if let Some(guard) = &mut self.guard {
@@ -313,6 +363,84 @@ impl Responder {
     }
 }
 
+impl Responder {
+    fn start_stream_inner(
+        &self,
+        status: u16,
+        headers: Vec<(Vec<u8>, Vec<u8>)>,
+        abortable: bool,
+    ) -> PyResult<()> {
+        if !(200..=599).contains(&status)
+            || headers.len() > self.limits.max_response_header_fields
+            || headers
+                .iter()
+                .map(|(n, v)| n.len().saturating_add(v.len()))
+                .sum::<usize>()
+                > self.limits.max_response_header_bytes
+        {
+            return Err(PyValueError::new_err("response exceeds supported bounds"));
+        }
+        // Reject ambiguous length and caller-supplied transfer coding.
+        let mut known_length = None;
+        for (name, value) in &headers {
+            if name.eq_ignore_ascii_case(b"transfer-encoding") {
+                return Err(PyValueError::new_err("transfer coding is runtime-owned"));
+            }
+            if name.eq_ignore_ascii_case(b"content-length") {
+                if known_length.is_some()
+                    || value.is_empty()
+                    || !value.iter().all(u8::is_ascii_digit)
+                {
+                    return Err(PyValueError::new_err("invalid stream content length"));
+                }
+                known_length = Some(
+                    std::str::from_utf8(value)
+                        .ok()
+                        .and_then(|v| v.parse::<u64>().ok())
+                        .ok_or_else(|| PyValueError::new_err("invalid stream content length"))?,
+                );
+            }
+        }
+        let mut stream = self
+            .stream
+            .lock()
+            .map_err(|_| PyRuntimeError::new_err("stream state poisoned"))?;
+        if stream.is_some() {
+            return Err(PyRuntimeError::new_err("stream already started"));
+        }
+        let (tx, rx) = mpsc::channel(STREAM_SLOTS);
+        let state = Arc::new(StreamState {
+            abortable: abortable.then(|| StreamTerminal::new(known_length == Some(0))),
+            ..StreamState::default()
+        });
+        if known_length == Some(0) {
+            state.declared_exhausted.store(true, Ordering::Release);
+        }
+        self.finish(Ok(AppResponse {
+            status,
+            headers,
+            body: AppBody::Streaming(
+                StreamConsumer {
+                    rx,
+                    state: Arc::clone(&state),
+                    guard: None,
+                    terminal: false,
+                    expected: known_length,
+                    emitted: 0,
+                },
+                known_length,
+            ),
+        }))?;
+        *stream = Some(StreamProducer {
+            tx,
+            state,
+            expected: known_length,
+            accepted: 0,
+        });
+        Ok(())
+    }
+}
+
 #[pymethods]
 impl Responder {
     #[getter]
@@ -463,71 +591,45 @@ impl Responder {
     }
 
     fn start_stream(&self, status: u16, headers: Vec<(Vec<u8>, Vec<u8>)>) -> PyResult<()> {
-        if !(200..=599).contains(&status)
-            || headers.len() > self.limits.max_response_header_fields
-            || headers
-                .iter()
-                .map(|(n, v)| n.len().saturating_add(v.len()))
-                .sum::<usize>()
-                > self.limits.max_response_header_bytes
-        {
-            return Err(PyValueError::new_err("response exceeds supported bounds"));
-        }
-        // Reject ambiguous length and caller-supplied transfer coding.
-        let mut known_length = None;
-        for (name, value) in &headers {
-            if name.eq_ignore_ascii_case(b"transfer-encoding") {
-                return Err(PyValueError::new_err("transfer coding is runtime-owned"));
-            }
-            if name.eq_ignore_ascii_case(b"content-length") {
-                if known_length.is_some()
-                    || value.is_empty()
-                    || !value.iter().all(u8::is_ascii_digit)
-                {
-                    return Err(PyValueError::new_err("invalid stream content length"));
-                }
-                known_length = Some(
-                    std::str::from_utf8(value)
-                        .ok()
-                        .and_then(|v| v.parse::<u64>().ok())
-                        .ok_or_else(|| PyValueError::new_err("invalid stream content length"))?,
-                );
-            }
-        }
+        self.start_stream_inner(status, headers, false)
+    }
+
+    fn start_abortable_stream(
+        &self,
+        status: u16,
+        headers: Vec<(Vec<u8>, Vec<u8>)>,
+    ) -> PyResult<()> {
+        self.start_stream_inner(status, headers, true)
+    }
+
+    fn abort_stream(&self) -> PyResult<bool> {
         let mut stream = self
             .stream
             .lock()
             .map_err(|_| PyRuntimeError::new_err("stream state poisoned"))?;
-        if stream.is_some() {
-            return Err(PyRuntimeError::new_err("stream already started"));
+        let Some(producer) = stream.as_ref() else {
+            return Ok(false);
+        };
+        let mut writable = producer
+            .state
+            .writable
+            .lock()
+            .map_err(|_| PyRuntimeError::new_err("stream wake state poisoned"))?;
+        if !producer
+            .state
+            .abortable
+            .as_ref()
+            .is_some_and(StreamTerminal::abort)
+        {
+            return Ok(false);
         }
-        let (tx, rx) = mpsc::channel(STREAM_SLOTS);
-        let state = Arc::new(StreamState::default());
-        if known_length == Some(0) {
-            state.declared_exhausted.store(true, Ordering::Release);
-        }
-        self.finish(Ok(AppResponse {
-            status,
-            headers,
-            body: AppBody::Streaming(
-                StreamConsumer {
-                    rx,
-                    state: Arc::clone(&state),
-                    guard: None,
-                    terminal: false,
-                    expected: known_length,
-                    emitted: 0,
-                },
-                known_length,
-            ),
-        }))?;
-        *stream = Some(StreamProducer {
-            tx,
-            state,
-            expected: known_length,
-            accepted: 0,
-        });
-        Ok(())
+        let callback = writable.take();
+        drop(writable);
+        let producer = stream.take();
+        drop(stream);
+        drop(callback);
+        drop(producer);
+        Ok(true)
     }
 
     // Serialize dequeue and callback registration to avoid a lost capacity wake.
@@ -588,6 +690,9 @@ impl Responder {
         }
         if producer.tx.is_closed() && !producer.state.declared_exhausted.load(Ordering::Acquire) {
             return Err(PyRuntimeError::new_err("request no longer active"));
+        }
+        if let Some(terminal) = &producer.state.abortable {
+            terminal.finish();
         }
         producer.state.complete.store(true, Ordering::Release);
         drop(stream.take()); // Terminal ASGI body accepted, not application task exit.

@@ -5,7 +5,7 @@ Reference: [Granian v3.0.0](https://github.com/emmett-framework/granian/releases
 Initial gate: explicit version selection; H1 scope, no-argument lifecycle, bounded HTTP reads and streaming writes, direct/file response validation, disconnect, owner cleanup, CLI/TOML, absence of WebSocket upgrade, and all unchanged 1.6 reference tests. Run the installed-wheel native matrix with ordinary and free-threaded interpreters. Scope version 2.0 identifies the selected preview API, not a full conformance claim.
 
 Remaining independent gates:
-1. Qualify writer abort against real partial streams, concurrent pending writes, declared length exhaustion and suppressed responses; never report interruption when the body was already completely sent.
+1. The candidate writer abort gate uses the opt-in native terminal arbitration and installed-wire tests. Exact final handoff is the conservative cutoff, not proof of physical delivery. HEAD/no-body abort is a no-op returning false; the application keeps its permit through owner cleanup. Confirm actual native CI before claiming interruption compatibility.
 2. Split WebSocket read/write ownership and close-code validation, preserve single acceptance and bounded send/backpressure, distinguish pre-accept HTTP refusal from post-accept close frames.
 3. Run an isolated released Granian 3.0.0 differential fixture (separate environment from the 1.6 reference), including terminal reader errors and watcher cancellation. Check actual runtime-specific binding behavior, not only prose.
 4. Qualify authority and header preservation over actual enabled native HTTP/2 and HTTP/3 transport separately. Do not advertise those transports on the existing H1 runtime; native TLS and trusted proxy metadata remain separate.

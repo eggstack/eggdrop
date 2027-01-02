@@ -258,14 +258,17 @@ class HTTPProtocol:
         ))
         self._state = "file"
 
-    def response_stream(self, status=200, headers=()):
+    def response_stream(self, status=200, headers=(), *, abortable=False):
         if self._state != "open":
             raise ProtocolError("response already committed")
         pairs, length = _headers(status, headers, self._limits)
         suppressed = self._method == "HEAD" or status in (204, 205, 304)
         if not suppressed:
-            self._responder.start_stream(status, pairs)
-        transport = _HTTPStream(self, status, pairs, length, suppressed)
+            if abortable:
+                self._responder.start_abortable_stream(status, pairs)
+            else:
+                self._responder.start_stream(status, pairs)
+        transport = _HTTPStream(self, status, pairs, length, suppressed, abortable)
         self._transport = transport
         self._state = "stream"
         return transport
@@ -303,14 +306,27 @@ class HTTPProtocol:
 
 
 class _HTTPStream:
-    def __init__(self, protocol, status, headers, length, suppressed):
+    def __init__(self, protocol, status, headers, length, suppressed, abortable):
         self._protocol = protocol
         self._status = status
         self._headers = headers
         self._length = length
         self._suppressed = suppressed
+        self._abortable = abortable
+        self._pending_writable = None
         self._sent = 0
         self._lock = asyncio.Lock()
+
+    def _abort(self):
+        p = self._protocol
+        if not self._abortable or self._suppressed or p._state != "stream":
+            return False
+        if not p._responder.abort_stream():
+            return False
+        p._state = "aborted"
+        if self._pending_writable is not None:
+            self._pending_writable.set()
+        return True
 
     async def send_str(self, data):
         if not isinstance(data, str):
@@ -332,10 +348,12 @@ class _HTTPStream:
                         chunk = data[offset:offset + _STREAM_CHUNK]
                         while True:
                             ready = asyncio.Event()
-                            if p._responder.closed or p._disconnected.is_set():
+                            if p._state != "stream" or p._responder.closed or p._disconnected.is_set():
                                 raise ProtocolClosed("response stream closed")
                             if p._responder.try_chunk(chunk, lambda event=ready: p._loop.call_soon_threadsafe(event.set)):
                                 break
+                            if self._abortable:
+                                self._pending_writable = ready
                             stop = asyncio.create_task(p._disconnected.wait())
                             capacity = asyncio.create_task(ready.wait())
                             try:
@@ -343,13 +361,15 @@ class _HTTPStream:
                             finally:
                                 stop.cancel()
                                 capacity.cancel()
+                                self._pending_writable = None
                         self._sent += len(chunk)
                 else:
                     self._sent += len(data)
             except BaseException:
                 # Interrupted writes may have emitted a partial chunk sequence.
-                with contextlib.suppress(RuntimeError):
-                    p._fail()
+                if not self._abortable or p._state == "stream":
+                    with contextlib.suppress(RuntimeError):
+                        p._fail()
                 raise
 
 
