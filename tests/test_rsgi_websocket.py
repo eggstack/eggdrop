@@ -88,6 +88,14 @@ async def exercise_portable(address):
     return results
 
 
+async def accepted_io(protocol, rsgi_version):
+    if rsgi_version == "2.0":
+        reader, writer = await protocol.accept()
+        return reader.read, writer.write_bytes, writer.write_str
+    transport = await protocol.accept()
+    return transport.receive, transport.send_bytes, transport.send_str
+
+
 class RSGIWebSocketTests(unittest.IsolatedAsyncioTestCase):
     async def test_pinned_reference_differential(self):
         self.assertEqual(version("granian"), "2.8.10")
@@ -110,6 +118,11 @@ class RSGIWebSocketTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(sys._is_gil_enabled())
 
     async def test_peer_close_and_shared_admission_through_cleanup(self):
+        for rsgi_version in ("1.6", "2.0"):
+            with self.subTest(rsgi_version=rsgi_version):
+                await self._peer_close_and_shared_admission_through_cleanup(rsgi_version)
+
+    async def _peer_close_and_shared_admission_through_cleanup(self, rsgi_version):
         control = asyncio.get_running_loop()
         received = asyncio.Event()
         release = threading.Event()
@@ -117,13 +130,13 @@ class RSGIWebSocketTests(unittest.IsolatedAsyncioTestCase):
 
         async def app(scope, protocol):
             if scope.proto == "http":
-                protocol.response_str(200, [], "ready")
+                (protocol.write_str if rsgi_version == "2.0" else protocol.response_str)(200, [], "ready")
                 return
-            tx = await protocol.accept()
-            msg = await tx.receive()
+            receive, _, _ = await accepted_io(protocol, rsgi_version)
+            msg = await receive()
             records.append((msg.kind, msg.data))
             try:
-                await tx.receive()
+                await receive()
             except ProtocolClosed:
                 records.append("closed")
             control.call_soon_threadsafe(received.set)
@@ -134,7 +147,7 @@ class RSGIWebSocketTests(unittest.IsolatedAsyncioTestCase):
                 except asyncio.CancelledError:
                     continue
 
-        async with RSGIServer(app, port=0, max_tasks=1) as server:
+        async with RSGIServer(app, port=0, max_tasks=1, rsgi_version=rsgi_version) as server:
             r, w, head = await connect(server.address)
             try:
                 self.assertIn(b"101", head)
@@ -227,20 +240,25 @@ class RSGIWebSocketTests(unittest.IsolatedAsyncioTestCase):
                 await w.wait_closed()
 
     async def test_abrupt_peer_loss_and_shutdown_cleanup(self):
+        for rsgi_version in ("1.6", "2.0"):
+            with self.subTest(rsgi_version=rsgi_version):
+                await self._abrupt_peer_loss_and_shutdown_cleanup(rsgi_version)
+
+    async def _abrupt_peer_loss_and_shutdown_cleanup(self, rsgi_version):
         control = asyncio.get_running_loop()
         entered, cleaned = asyncio.Event(), asyncio.Event()
 
         async def app(scope, protocol):
-            tx = await protocol.accept()
+            receive, _, _ = await accepted_io(protocol, rsgi_version)
             control.call_soon_threadsafe(entered.set)
             try:
-                await tx.receive()
+                await receive()
             except ProtocolClosed:
                 pass
             finally:
                 control.call_soon_threadsafe(cleaned.set)
 
-        server = RSGIServer(app, port=0)
+        server = RSGIServer(app, port=0, rsgi_version=rsgi_version)
         await server.start()
         for shutdown in (False, True):
             entered.clear()
@@ -374,6 +392,11 @@ class RSGIWebSocketTests(unittest.IsolatedAsyncioTestCase):
                 await w.wait_closed()
 
     async def test_receive_progress_during_backpressured_write(self):
+        for rsgi_version in ("1.6", "2.0"):
+            with self.subTest(rsgi_version=rsgi_version):
+                await self._receive_progress_during_backpressured_write(rsgi_version)
+
+    async def _receive_progress_during_backpressured_write(self, rsgi_version):
         control = asyncio.get_running_loop()
         ready, peer_message, stopped = asyncio.Event(), asyncio.Event(), asyncio.Event()
         completed, pending = 0, None
@@ -386,16 +409,16 @@ class RSGIWebSocketTests(unittest.IsolatedAsyncioTestCase):
 
         async def app(scope, protocol):
             if scope.proto == "http":
-                protocol.response_bytes(200, [], b"recovered")
+                (protocol.write_bytes if rsgi_version == "2.0" else protocol.response_bytes)(200, [], b"recovered")
                 return
-            tx = await protocol.accept()
+            receive, send_bytes, _ = await accepted_io(protocol, rsgi_version)
 
             async def produce():
                 nonlocal completed, pending
                 for attempt in range(1, 33):
                     try:
                         async with asyncio.TaskGroup() as group:
-                            write = group.create_task(tx.send_bytes(payload))
+                            write = group.create_task(send_bytes(payload))
                             # Let the send enter its native completion wait.
                             await asyncio.sleep(0)
                             if not write.done():
@@ -413,10 +436,10 @@ class RSGIWebSocketTests(unittest.IsolatedAsyncioTestCase):
                             pending = None
 
             async def consume():
-                msg = await tx.receive()
+                msg = await receive()
                 if msg.kind == 2 and msg.data == "while-writing":
                     control.call_soon_threadsafe(peer_message.set)
-                await tx.receive()
+                await receive()
 
             try:
                 async with asyncio.TaskGroup() as group:
@@ -425,7 +448,7 @@ class RSGIWebSocketTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 control.call_soon_threadsafe(stopped.set)
 
-        async with RSGIServer(app, port=0, max_tasks=1) as server:
+        async with RSGIServer(app, port=0, max_tasks=1, rsgi_version=rsgi_version) as server:
             r, w = await small_receive_window(server.address)
             try:
                 w.write(HANDSHAKE)
@@ -459,21 +482,26 @@ class RSGIWebSocketTests(unittest.IsolatedAsyncioTestCase):
                     await asyncio.sleep(0.02)
 
     async def test_two_worker_cpu_overlap_and_runnable_example(self):
+        for rsgi_version in ("1.6", "2.0"):
+            with self.subTest(rsgi_version=rsgi_version):
+                await self._cpu_overlap_and_example(rsgi_version)
+
+    async def _cpu_overlap_and_example(self, rsgi_version):
         barrier = threading.Barrier(2, timeout=5)
         async def app(scope, protocol):
-            tx = await protocol.accept()
-            await tx.receive()
+            receive, _, send_str = await accepted_io(protocol, rsgi_version)
+            await receive()
             barrier.wait()
             start, cpu_start = time.monotonic(), time.thread_time()
             value = 1
             while time.thread_time() - cpu_start < .25:
                 for i in range(1000):
                     value = (value * 33 + i) & 0xffff
-            await tx.send_str(json.dumps([threading.get_ident(), start, time.monotonic(),
+            await send_str(json.dumps([threading.get_ident(), start, time.monotonic(),
                                           time.thread_time() - cpu_start, value]))
             protocol.close()
 
-        async with RSGIServer(app, workers=2, port=0) as server:
+        async with RSGIServer(app, workers=2, port=0, rsgi_version=rsgi_version) as server:
             async def client():
                 r, w, head = await connect(server.address)
                 try:
@@ -494,14 +522,17 @@ class RSGIWebSocketTests(unittest.IsolatedAsyncioTestCase):
         elapsed = max(r[2] for r in records) - min(r[1] for r in records)
         cpu = sum(r[3] for r in records)
         gil = getattr(sys, "_is_gil_enabled", lambda: True)()
-        print(f"RSGI WebSocket CPU witness: gil={gil} elapsed={elapsed:.3f}s cpu={cpu:.3f}s ratio={cpu/elapsed:.3f}", flush=True)
+        print(f"RSGI {rsgi_version} WebSocket CPU witness: gil={gil} elapsed={elapsed:.3f}s cpu={cpu:.3f}s ratio={cpu/elapsed:.3f}", flush=True)
         self.assertGreaterEqual(cpu, .5)
         if gil:
             self.assertLess(cpu / elapsed, 1.3)
         if sysconfig.get_config_var("Py_GIL_DISABLED"):
             self.assertFalse(gil)
 
-        from examples.rsgi_websocket_app import create_server
+        if rsgi_version == "2.0":
+            from examples.rsgi2_app import create_server
+        else:
+            from examples.rsgi_websocket_app import create_server
         async with create_server(port=0) as server:
             r, w, head = await connect(server.address)
             try:

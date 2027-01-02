@@ -45,9 +45,10 @@ a new capability.
 
 ### P1. Complete explicit RSGI 2.0 compatibility
 
-**Status:** 1.6 baseline qualified; [#28](https://github.com/eggstack/eggdrop/pull/28)
-is a separate HTTP preview candidate, not assumed merged. Granian 3.0.0 is
-now a stable reference. Keep explicit version selection and the existing
+**Status:** 1.6 baseline qualified; [#30](https://github.com/eggstack/eggdrop/pull/30)
+merged the opt-in HTTP preview and [#31](https://github.com/eggstack/eggdrop/pull/31)
+merged native writer abort. The split WebSocket preview is the next candidate,
+with the existing native matrix and separate Granian 3.0.0 reference gate. Keep explicit version selection and the existing
 1.6 API/default unchanged; do not infer a version from app behavior.
 
 - Gate P1a: finish preview HTTP/lifecycle qualification against the immutable
@@ -60,9 +61,9 @@ now a stable reference. Keep explicit version selection and the existing
   no-body and suppressed responses, cancellation and owner disappearance.
   Never report abort after completion or falsely acknowledge undelivered
   bytes; recover admission exactly once.
-- Gate P1c: split WebSocket reader/writer lifecycle, single accept, close-code
-  and reason validation, backpressure, simultaneous disconnect and pending
-  operations. Distinguish pre-accept HTTP refusal from post-accept close
+- Gate P1c: split WebSocket reader/writer lifecycle, single accept, supported
+  close-code validation, backpressure, simultaneous disconnect and pending
+  operations. Do not advertise custom close reasons or unsupported variants. Distinguish pre-accept HTTP refusal from post-accept close
   frames; require actual wire evidence, not only mocks.
 - Gate P1d: differential asyncio reference tests and all unchanged 1.6 tests,
   real wire positive/negative cases and framework examples across the

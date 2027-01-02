@@ -40,3 +40,9 @@ jobs:
       - if: matrix.python == '3.14t'
         run: python -c "import sys,sysconfig; assert sysconfig.get_config_var('Py_GIL_DISABLED'); assert not sys._is_gil_enabled(); import eggdrop, fastapi, starlette, flask, werkzeug, granian, django; assert not sys._is_gil_enabled()"
       - run: python -m unittest discover -s tests -v
+      - name: Compare RSGI 2.0 WebSocket wire with Granian 3
+        if: runner.os == 'Linux'
+        run: |
+          python -m venv --system-site-packages "$RUNNER_TEMP/rsgi2-reference"
+          "$RUNNER_TEMP/rsgi2-reference/bin/python" -m pip install --ignore-installed --no-deps granian==3.0.0
+          EGGDROP_RSGI2_REFERENCE=1 "$RUNNER_TEMP/rsgi2-reference/bin/python" -m unittest discover -s tests -p test_rsgi2_websocket.py -k test_reference -v

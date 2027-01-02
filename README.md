@@ -33,6 +33,7 @@ The installed `eggdrop` command is equivalent; see the [CLI guide](docs/guides/c
 | ASGI (multiple asyncio loops) | `ThreadedServer` | [Threaded FastAPI](examples/threaded_fastapi.py) |
 | WSGI (blocking worker threads) | `WSGIServer` | [Flask](examples/flask_app.py), [Django](examples/django_app.py) |
 | RSGI 1.6 HTTP and WebSockets (one or more loop threads) | `RSGIServer` | [RSGI HTTP](examples/rsgi_app.py), [WebSocket echo](examples/rsgi_websocket_app.py) |
+| RSGI 2.0 HTTP and WebSocket preview | `RSGIServer(..., rsgi_version="2.0")` | [RSGI 2.0 example](examples/rsgi2_app.py) |
 
 For framework examples, use Python 3.12 or newer and install `requirements-framework.txt` in the same environment. Each example listens only on loopback. The guides explain application factories, lifecycle, worker limits, streaming and shutdown.
 
@@ -53,7 +54,7 @@ reserves a loopback socket before application startup.
 - [Supported behavior and limits](docs/reference/limits.md)
 - [Contributing and testing](docs/contributing.md)
 
-An opt-in [RSGI 2.0 HTTP preview](docs/guides/rsgi.md#rsgi-20-http-preview) is available; RSGI 1.6 remains the default. Full RSGI 2.0 conformance, TLS, HTTP/2, HTTP/3 and public deployment are not supported in the current version.
+An opt-in [RSGI 2.0 HTTP and WebSocket preview](docs/guides/rsgi.md#rsgi-20-http-and-websocket-preview) is available; RSGI 1.6 remains the default. Full RSGI 2.0 conformance, TLS, HTTP/2, HTTP/3 and public deployment are not supported in the current version.
 
 ## License
 

@@ -1,6 +1,6 @@
 # RSGI applications
 
-`eggdrop.RSGIServer` implements a bounded HTTP/1.1 and WebSocket subset of [RSGI 1.6](https://github.com/emmett-framework/granian/blob/1dea08ec6331c17fbbc6ef6c4a4b92847878fc98/docs/spec/RSGI.md), the interface used by the pinned Granian 2.8.10 reference. The separate opt-in RSGI 2.0 HTTP preview is described below; 1.6 remains the default.
+`eggdrop.RSGIServer` implements a bounded HTTP/1.1 and WebSocket subset of [RSGI 1.6](https://github.com/emmett-framework/granian/blob/1dea08ec6331c17fbbc6ef6c4a4b92847878fc98/docs/spec/RSGI.md), the interface used by the pinned Granian 2.8.10 reference. The separate opt-in RSGI 2.0 HTTP and WebSocket preview is described below; 1.6 remains the default.
 
 A coroutine accepts a typed scope and protocol. Unlike ASGI, response methods are synchronous, while body reads and stream sends are awaitable.
 
@@ -113,7 +113,7 @@ Free-threaded CPython plus compatible dependencies support CPU parallelism acros
 
 [Limits](../reference/limits.md)
 
-## RSGI 2.0 HTTP preview
+## RSGI 2.0 HTTP and WebSocket preview
 
 Select `RSGIServer(app, rsgi_version="2.0")`, or run the [example](../../examples/rsgi2_app.py) from the examples directory:
 
@@ -127,5 +127,10 @@ The equivalent TOML setting is `[server]` with `interface = "rsgi"` and `rsgi_ve
 - `await protocol.watch()` observes disconnect while the request is active; cancel a separate watcher when the response is sent.
 - `write`, `write_str`, `write_bytes`, `write_file`, and `write_file_range` commit synchronously through the same response validation and trusted-file policy as 1.6. `writer` starts a bounded response stream with awaitable `write_bytes` and `write_str`.
 - Optional `__rsgi_init__()` and `__rsgi_del__()` are synchronous no-argument hooks on their existing worker owner. Scope reports `rsgi_version == "2.0"`.
+- HTTP `writer.abort()` requests an incomplete transport termination rather than a successful stream ending, where the response framing permits it.
+- Before a WebSocket upgrade, `protocol.close(status)` denies with that HTTP status (403 by default). After `reader, writer = await protocol.accept()`, use `await reader.read()`, `await writer.write_bytes(data)` and `await writer.write_str(text)`. The reader and writer may progress concurrently, with at most one pending read and one pending write. The message kinds and limits are the same as 1.6.
+- `writer.close(code=1000)` synchronously seals writes, retains the first valid code and permits reader progress. The close frame is emitted at application completion or explicit protocol close. Application failure after acceptance uses 1011; pre-accept failure returns a sanitized HTTP 500. Without a writer close code, ordinary completion sends an empty close frame. It is not an immediate wire-level close or delivery receipt.
 
-This is an HTTP/1 preview, not full RSGI 2.0 conformance. Explicit writer abort, the split WebSocket reader/writer and close-code contract, callback bindings and other Python runtimes are not implemented; WebSocket upgrades are not accepted in this profile. Native TLS, HTTP/2 and HTTP/3 are unchanged and not enabled. Existing request, response, admission and shutdown restrictions still apply.
+For an echo application, run the example and connect a WebSocket client to `ws://127.0.0.1:8000/socket`. The same example serves HTTP paths including `/echo` and `/stream`.
+
+This is an HTTP/1 preview, not full RSGI 2.0 conformance. WebSocket subprotocol negotiation, custom denial bodies or close reasons, callback bindings and other Python runtimes are not implemented. Native TLS, HTTP/2 and HTTP/3 are unchanged and not enabled. Existing request, response, admission and shutdown restrictions still apply.

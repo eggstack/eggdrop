@@ -1,7 +1,7 @@
 """RSGI 1.6 message and transport interface."""
 import asyncio
 import contextlib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import IntEnum
 
 from ._limits import validate_limits
@@ -103,7 +103,11 @@ class WebsocketProtocol:
         async with self._write_lock:
             if not self._native_closed():
                 with contextlib.suppress(ProtocolClosed):
-                    await self._write("close" if failed else "close_empty", code=1011 if failed else 1000)
+                    kind, code = self._wire_close_message(failed)
+                    await self._write(kind, code=code)
+
+    def _wire_close_message(self, failed):
+        return ("close", 1011) if failed else ("close_empty", 1000)
 
     async def _write(self, kind, data=b"", code=1000):
         future, notify = self._new_result()
@@ -213,11 +217,17 @@ async def run_websocket(owner, raw_scope, responder, disconnected):
     if responder.closed:
         responder.release_app()
         return
-    protocol = WebsocketProtocol(responder, disconnected, owner.limits)
+    version = owner._rsgi_version
+    if version == "2.0":
+        from ._rsgi2_websocket import WebsocketProtocol2
+        protocol = WebsocketProtocol2(responder, disconnected, owner.limits)
+    else:
+        protocol = WebsocketProtocol(responder, disconnected, owner.limits)
 
     async def invoke():
         try:
-            await owner.app(Scope._from_raw(raw_scope), protocol)
+            scope = Scope._from_raw(raw_scope)
+            await owner.app(replace(scope, rsgi_version=version) if version == "2.0" else scope, protocol)
         except BaseException as error:
             if isinstance(error, (Exception, asyncio.CancelledError)):
                 raise
