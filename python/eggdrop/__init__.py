@@ -176,6 +176,7 @@ class Server:
         status = None
         headers = None
         data = bytearray()
+        head_length = 0
         streaming = False
         body_started = False
         body_done = False
@@ -230,7 +231,7 @@ class Server:
 
         async def send_serial(event):
             nonlocal started, ended, status, headers, streaming, body_started, body_done, file_task
-            nonlocal trailers_selected, trailer_bytes
+            nonlocal trailers_selected, trailer_bytes, head_length
             if responder.closed:
                 raise OSError("request no longer active")
             if file_task is not None:
@@ -278,9 +279,17 @@ class Server:
                                 break
                             await ready.wait()
                 else:
-                    if len(data) + len(chunk) > self.limits.max_buffered_response_bytes:
+                    buffered_size = head_length if scope["method"] == "HEAD" else len(data)
+                    if buffered_size + len(chunk) > self.limits.max_buffered_response_bytes:
                         raise ValueError("response body exceeds limit")
-                    data.extend(chunk)
+                    if scope["method"] == "HEAD":
+                        head_length += bytes.__len__(chunk)
+                    else:
+                        buffered = chunk
+                        if more or data or type(chunk) is not bytes:
+                            data.extend(chunk)
+                            if not more:
+                                buffered = bytes(data)
                 if not more:
                     if streaming:
                         responder.finish_stream()
@@ -288,10 +297,10 @@ class Server:
                         declared = [v for n, v in headers if n.lower() == b"content-length"]
                         if len(declared) > 1 or (declared and not declared[0].isdigit()):
                             raise ValueError("invalid HEAD content length")
-                        length = int(declared[0]) if declared else len(data)
+                        length = int(declared[0]) if declared else head_length
                         responder.complete_head(status, headers, length)
                     else:
-                        responder.complete(status, headers, bytes(data))
+                        responder.complete(status, headers, buffered)
                     # Wire completion does not release application ownership.
                     body_done = True
                     if not trailers_selected:
