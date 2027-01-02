@@ -4,6 +4,7 @@ mod authority;
 mod limits;
 mod listener;
 mod stream_terminal;
+mod trailers;
 mod websocket;
 
 use admission::{Admission, AdmissionSnapshot};
@@ -11,6 +12,7 @@ use authority::HeaderProjection;
 use limits::RuntimeLimits;
 use listener::PreboundListener;
 use stream_terminal::StreamTerminal;
+use trailers::{TrailerProducer, TrailerReceiver};
 
 use bytes::Bytes;
 use eggserve_primitives::canonical::{
@@ -87,6 +89,7 @@ struct StreamConsumer {
     terminal: bool,
     expected: Option<u64>,
     emitted: u64,
+    trailers: Option<TrailerReceiver>,
 }
 
 impl StreamConsumer {
@@ -340,6 +343,8 @@ impl Drop for DisconnectGuard {
 #[pyclass]
 struct Responder {
     is_head: bool,
+    trailer_capable: bool,
+    trailers: Mutex<Option<TrailerProducer>>,
     limits: RuntimeLimits,
     sender: Mutex<Option<oneshot::Sender<Reply>>>,
     disconnect: Arc<Disconnect>,
@@ -369,6 +374,7 @@ impl Responder {
         status: u16,
         headers: Vec<(Vec<u8>, Vec<u8>)>,
         abortable: bool,
+        with_trailers: Option<(TrailerProducer, TrailerReceiver)>,
     ) -> PyResult<()> {
         if !(200..=599).contains(&status)
             || headers.len() > self.limits.max_response_header_fields
@@ -408,6 +414,17 @@ impl Responder {
         if stream.is_some() {
             return Err(PyRuntimeError::new_err("stream already started"));
         }
+        let mut trailer_slot = self
+            .trailers
+            .lock()
+            .map_err(|_| PyRuntimeError::new_err("trailer state poisoned"))?;
+        if trailer_slot.is_some() {
+            return Err(PyRuntimeError::new_err("trailers already started"));
+        }
+        let (trailer_producer, trailer_receiver) = match with_trailers {
+            Some((producer, receiver)) => (Some(producer), Some(receiver)),
+            None => (None, None),
+        };
         let (tx, rx) = mpsc::channel(STREAM_SLOTS);
         let state = Arc::new(StreamState {
             abortable: abortable.then(|| StreamTerminal::new(known_length == Some(0))),
@@ -427,10 +444,12 @@ impl Responder {
                     terminal: false,
                     expected: known_length,
                     emitted: 0,
+                    trailers: trailer_receiver,
                 },
                 known_length,
             ),
         }))?;
+        *trailer_slot = trailer_producer;
         *stream = Some(StreamProducer {
             tx,
             state,
@@ -454,10 +473,20 @@ impl Responder {
                     && !producer.state.declared_exhausted.load(Ordering::Acquire);
             }
         }
+        if let Ok(trailers) = self.trailers.lock() {
+            if let Some(producer) = trailers.as_ref() {
+                return producer.closed();
+            }
+        }
         self.sender
             .lock()
             .map(|s| s.as_ref().is_none_or(|s| s.is_closed()))
             .unwrap_or(true)
+    }
+
+    #[getter]
+    fn trailer_capable(&self) -> bool {
+        self.trailer_capable
     }
 
     fn register_disconnect(&self, callback: Py<PyAny>) -> PyResult<bool> {
@@ -591,7 +620,7 @@ impl Responder {
     }
 
     fn start_stream(&self, status: u16, headers: Vec<(Vec<u8>, Vec<u8>)>) -> PyResult<()> {
-        self.start_stream_inner(status, headers, false)
+        self.start_stream_inner(status, headers, false, None)
     }
 
     fn start_abortable_stream(
@@ -599,7 +628,50 @@ impl Responder {
         status: u16,
         headers: Vec<(Vec<u8>, Vec<u8>)>,
     ) -> PyResult<()> {
-        self.start_stream_inner(status, headers, true)
+        self.start_stream_inner(status, headers, true, None)
+    }
+
+    fn start_trailer_stream(
+        &self,
+        status: u16,
+        mut headers: Vec<(Vec<u8>, Vec<u8>)>,
+    ) -> PyResult<()> {
+        if !self.trailer_capable
+            || !StatusCode::new(status).is_ok_and(|code| code.permits_payload_body())
+            || headers.len() > self.limits.max_response_header_fields
+            || headers
+                .iter()
+                .map(|(name, value)| name.len().saturating_add(value.len()))
+                .sum::<usize>()
+                > self.limits.max_response_header_bytes
+        {
+            return Err(PyValueError::new_err("response trailers unavailable"));
+        }
+        let declaration = trailers::declaration(&mut headers)?;
+        let pair = TrailerProducer::pair(
+            declaration,
+            Duration::from_secs_f64(self.limits.response_write_timeout),
+        );
+        self.start_stream_inner(status, headers, false, Some(pair))
+    }
+
+    fn finish_trailers(&self, headers: Vec<(Vec<u8>, Vec<u8>)>) -> PyResult<()> {
+        let stream = self
+            .stream
+            .lock()
+            .map_err(|_| PyRuntimeError::new_err("stream state poisoned"))?;
+        if stream.is_some() {
+            return Err(PyRuntimeError::new_err(
+                "complete response body before trailers",
+            ));
+        }
+        let producer = self
+            .trailers
+            .lock()
+            .map_err(|_| PyRuntimeError::new_err("trailer state poisoned"))?
+            .take()
+            .ok_or_else(|| PyRuntimeError::new_err("response trailers not active"))?;
+        producer.finish(headers)
     }
 
     fn abort_stream(&self) -> PyResult<bool> {
@@ -713,6 +785,10 @@ impl Responder {
             .take();
         drop(stream);
         drop(sender);
+        self.trailers
+            .lock()
+            .map_err(|_| PyRuntimeError::new_err("trailer state poisoned"))?
+            .take();
         let permit = self
             .permit
             .lock()
@@ -723,12 +799,18 @@ impl Responder {
     }
 
     fn fail(&self) -> PyResult<()> {
+        let trailers = self
+            .trailers
+            .lock()
+            .map_err(|_| PyRuntimeError::new_err("trailer state poisoned"))?
+            .take();
         if self
             .stream
             .lock()
             .map_err(|_| PyRuntimeError::new_err("stream state poisoned"))?
             .take()
             .is_some()
+            || trailers.is_some()
         {
             // Incomplete committed streams fail without a second response.
             return Ok(());
@@ -768,10 +850,33 @@ fn response_from_app(
             if length == Some(0) {
                 guard.armed = false;
             }
+            let trailers = stream.trailers.take();
+            let trailer_guard = trailers.as_ref().map(|_| DisconnectGuard {
+                signal: Arc::clone(&guard.signal),
+                runtime: guard.runtime.clone(),
+                armed: true,
+            });
             stream.guard = Some(guard);
-            ResponseBody::Stream(match length {
-                Some(n) => ResponseStream::with_known_length(stream, n),
-                None => ResponseStream::new(stream),
+            ResponseBody::Stream(match (length, trailers.zip(trailer_guard)) {
+                (Some(n), Some((trailers, guard))) => {
+                    let declaration = trailers.declaration.clone();
+                    ResponseStream::with_known_length_and_declared_trailers(
+                        stream,
+                        n,
+                        declaration,
+                        trailers.receive(guard),
+                    )
+                }
+                (None, Some((trailers, guard))) => {
+                    let declaration = trailers.declaration.clone();
+                    ResponseStream::with_declared_trailers(
+                        stream,
+                        declaration,
+                        trailers.receive(guard),
+                    )
+                }
+                (Some(n), None) => ResponseStream::with_known_length(stream, n),
+                (None, None) => ResponseStream::new(stream),
             })
         }
     };
@@ -867,6 +972,8 @@ impl Service for Bridge {
                         py,
                         Responder {
                             is_head: head.method().is_head(),
+                            trailer_capable: trailers::capable(&head),
+                            trailers: Mutex::new(None),
                             limits,
                             sender: Mutex::new(Some(sender)),
                             disconnect,

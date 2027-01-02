@@ -65,7 +65,7 @@ Backpressure is asynchronous: await each `send`. A final body can complete the r
 
 ASGI streaming permits continued upload reads after the response starts. For example, an application can send an initial response chunk while a client is still uploading, then await additional request events. A pending receive remains active across response commitment. The upload is still demand-driven and subject to the cumulative body limit and EggServe's body deadline. A final response abandons any remaining upload; the connection may close rather than be reused. A failed upload after commitment closes an incomplete response instead of sending a second status.
 
-Run [the duplex echo example](../../examples/duplex_app.py) with `python examples/duplex_app.py`. It sends a readiness marker before receiving the upload, then echoes the bytes as they arrive. Use a client that can read a streaming response while sending its request (some HTTP clients buffer one direction). Buffered final responses and the WSGI/RSGI adapters do not provide this behavior. Response trailers and public deployment are not supported. See [limits](../reference/limits.md) for further details.
+Run [the duplex echo example](../../examples/duplex_app.py) with `python examples/duplex_app.py`. It sends a readiness marker before receiving the upload, then echoes the bytes as they arrive. Use a client that can read a streaming response while sending its request (some HTTP clients buffer one direction). Buffered final responses and the WSGI/RSGI adapters do not provide this behavior. Public deployment is not supported. See [limits](../reference/limits.md) for further details.
 
 ## File responses
 
@@ -97,6 +97,32 @@ path constructed directly from request input. This is not a filesystem
 sandbox or path traversal prevention mechanism. A missing or invalid file
 with no completed response gives a sanitized server error. Interrupted
 file-open work retains the app admission slot until that work finishes.
+
+## Response trailers
+
+For a body-bearing HTTP/1.1 response to a client that requested
+`TE: trailers`, the scope advertises `http.response.trailers`. Declare
+the field names in `Trailer` and set `trailers=True` on response start.
+For example:
+
+```python
+await send({"type": "http.response.start", "status": 200, "trailers": True,
+            "headers": [(b"trailer", b"x-record-count")]})
+await send({"type": "http.response.body", "body": b"data"})
+await send({"type": "http.response.trailers", "headers": [(b"x-record-count", b"1")]})
+```
+
+Run [the trailer example](../../examples/trailers_app.py) with
+`python examples/trailers_app.py`, then inspect the complete wire response
+with `curl --http1.1 --raw -i -H 'TE: trailers' http://127.0.0.1:8000/`.
+
+Use `more_trailers=True` to send additional fields before the final trailer
+message. Each field must have been declared; aggregate limits are 32 fields
+and 8 KiB. EggServe owns chunked wire framing and validates any declared body
+length. Incomplete, invalid or timed-out terminal data closes the connection
+without a successful terminating chunk. HEAD, HTTP/1.0 and clients without
+trailer negotiation do not receive the extension. Body-forbidden statuses and
+`http.response.pathsend` cannot be combined with trailers.
 
 ## WebSockets
 

@@ -165,6 +165,8 @@ class Server:
         })
         if raw_path.startswith(b"/"):
             scope["raw_path"] = raw_path
+        if responder.trailer_capable:
+            scope["extensions"]["http.response.trailers"] = {}
         # Keep one demand and preserve its result across interrupted receives.
         request_delivered = False
         pending_read = None
@@ -176,6 +178,10 @@ class Server:
         data = bytearray()
         streaming = False
         body_started = False
+        body_done = False
+        trailers_selected = False
+        trailer_headers = []
+        trailer_bytes = 0
         file_task = None
         send_lock = asyncio.Lock()
 
@@ -223,7 +229,8 @@ class Server:
                 await send_serial(event)
 
         async def send_serial(event):
-            nonlocal started, ended, status, headers, streaming, body_started, file_task
+            nonlocal started, ended, status, headers, streaming, body_started, body_done, file_task
+            nonlocal trailers_selected, trailer_bytes
             if responder.closed:
                 raise OSError("request no longer active")
             if file_task is not None:
@@ -233,8 +240,9 @@ class Server:
                 status = event["status"]
                 if not isinstance(status, int) or not 200 <= status <= 599:
                     raise ValueError("unsupported response status")
-                if event.get("trailers", False):
-                    raise ValueError("response trailers are not supported")
+                wants_trailers = bool(event.get("trailers", False))
+                if wants_trailers and (not responder.trailer_capable or status in (204, 205, 304)):
+                    raise ValueError("response trailers unavailable for this request or status")
                 headers = []
                 total = 0
                 for name, value in event.get("headers", []):
@@ -244,15 +252,19 @@ class Server:
                     if len(headers) >= self.limits.max_response_header_fields or total > self.limits.max_response_header_bytes:
                         raise ValueError("response headers exceed limit")
                     headers.append((name, value))
+                trailers_selected = wants_trailers
                 started = True
-            elif kind == "http.response.body" and started and not ended:
+            elif kind == "http.response.body" and started and not ended and not body_done:
                 chunk = event.get("body", b"")
                 if not isinstance(chunk, bytes):
                     raise TypeError("body must be bytes")
                 body_started = True
                 more = bool(event.get("more_body", False))
                 # HEAD/body-forbidden responses retain buffered completion.
-                if not streaming and more and scope["method"] != "HEAD" and status not in (204, 205, 304):
+                if not streaming and trailers_selected:
+                    responder.start_trailer_stream(status, headers)
+                    streaming = True
+                elif not streaming and more and scope["method"] != "HEAD" and status not in (204, 205, 304):
                     responder.start_stream(status, headers)
                     streaming = True
                 if streaming:
@@ -281,10 +293,27 @@ class Server:
                     else:
                         responder.complete(status, headers, bytes(data))
                     # Wire completion does not release application ownership.
+                    body_done = True
+                    if not trailers_selected:
+                        ended = True
+                        if not receive_done.done():
+                            receive_done.set_result(None)
+            elif kind == "http.response.trailers" and trailers_selected and body_done and not ended:
+                for name, value in event["headers"]:
+                    if not isinstance(name, bytes) or not isinstance(value, bytes):
+                        raise TypeError("trailers must be byte pairs")
+                    trailer_bytes += len(name) + len(value)
+                    if len(trailer_headers) >= 32 or trailer_bytes > 8192:
+                        raise ValueError("response trailers exceed limit")
+                    trailer_headers.append((name, value))
+                if not event.get("more_trailers", False):
+                    responder.finish_trailers(trailer_headers)
                     ended = True
                     if not receive_done.done():
                         receive_done.set_result(None)
             elif kind == "http.response.pathsend" and started and not ended and not body_started:
+                if trailers_selected:
+                    raise RuntimeError("path send does not support response trailers")
                 path = event["path"]
                 if not isinstance(path, str) or "\0" in path or not Path(path).is_absolute():
                     raise ValueError("path send requires an absolute file path")
