@@ -89,7 +89,7 @@ class _Input:
             size = self._remaining if size < 0 else min(size, self._remaining)
         return size
 
-    def read(self, size=-1):
+    def _read_buffer(self, size):
         size = self._size(size)
         out = bytearray()
         while size < 0 or len(out) < size:
@@ -98,7 +98,10 @@ class _Input:
                 break
             count = len(self._buffer) if size < 0 else min(len(self._buffer), size - len(out))
             out.extend(self._take(count))
-        return bytes(out)
+        return out
+
+    def read(self, size=-1):
+        return bytes(self._read_buffer(size))
 
     def readline(self, size=-1):
         size = self._size(size)
@@ -130,7 +133,8 @@ class _Input:
         view = memoryview(destination).cast("B")
         if view.readonly:
             raise TypeError("readinto requires a writable buffer")
-        data = self.read(len(view))
+        # Stage until a complete read succeeds, without an extra bytes copy.
+        data = self._read_buffer(len(view))
         view[:len(data)] = data
         return len(data)
 
