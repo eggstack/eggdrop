@@ -209,6 +209,8 @@ impl WebSocketResponder {
         let (read_requests, _) = mpsc::channel(1);
         let responder = Responder {
             is_head: false,
+            trailer_capable: false,
+            trailers: Mutex::new(None),
             limits: self.limits,
             sender: Mutex::new(Some(sender)),
             disconnect: Arc::clone(&self.signal),
