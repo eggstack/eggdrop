@@ -2,7 +2,7 @@ import asyncio
 import unittest
 import sys
 import sysconfig
-from eggdrop import Server
+from eggdrop import Limits, Server
 from unittest.mock import patch
 
 
@@ -48,31 +48,56 @@ class WireTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(events[-1], {"type": "http.request", "body": b"", "more_body": False})
 
     async def test_head_representation_length_without_payload_allocation(self):
+        class Body(bytes):
+            def __len__(self):
+                return 1
+
         async def app(scope, receive, send):
             headers = []
             body = b""
-            if scope["path"] == "/declared":
+            status = 200
+            path = scope["path"]
+            if path == "/declared":
                 headers = [(b"content-length", b"1099511627776")]
-            elif scope["path"] == "/duplicate":
+            elif path == "/duplicate":
                 headers = [(b"content-length", b"1"), (b"content-length", b"2")]
+            elif path == "/subclass":
+                body = Body(b"actual")
+            elif path in ("/two", "/over-cap", "/204", "/205", "/304"):
+                body = b"cdefg" if path == "/over-cap" else b"cd"
+                if path in ("/204", "/205", "/304"):
+                    status = int(path[1:])
             else:
                 body = b"actual"
-            await send({"type": "http.response.start", "status": 200, "headers": headers})
+            await send({"type": "http.response.start", "status": status, "headers": headers})
+            if path in ("/two", "/over-cap", "/204", "/205", "/304"):
+                await send({"type": "http.response.body", "body": b"ab", "more_body": True})
             await send({"type": "http.response.body", "body": body})
 
-        async with Server(app, lifespan="off", port=0) as server:
-            for path, expected in ((b"/declared", b"1099511627776"), (b"/actual", b"6")):
+        async with Server(app, lifespan="off", port=0, limits=Limits(max_buffered_response_bytes=6)) as server:
+            for path, expected in ((b"/declared", b"1099511627776"), (b"/actual", b"6"),
+                                   (b"/two", b"4"), (b"/subclass", b"6")):
                 wire = await request(server.address, b"HEAD " + path +
                     b" HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
                 head, body = wire.split(b"\r\n\r\n", 1)
                 self.assertIn(b"200", head)
                 self.assertIn(b"content-length: " + expected, head.lower())
                 self.assertEqual(body, b"")
-            wire = await request(server.address, b"HEAD /duplicate HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
-            self.assertIn(b"500", wire)
-            self.assertTrue(wire.endswith(b"\r\n\r\n"))
-            wire = await request(server.address, b"GET /actual HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
-            self.assertTrue(wire.endswith(b"actual"))
+            for path in (b"/duplicate", b"/over-cap"):
+                wire = await request(server.address, b"HEAD " + path +
+                    b" HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+                self.assertIn(b"500", wire)
+                self.assertTrue(wire.endswith(b"\r\n\r\n"))
+            for path in (b"/actual", b"/subclass"):
+                wire = await request(server.address, b"GET " + path +
+                    b" HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+                self.assertTrue(wire.endswith(b"actual"))
+            for method in (b"GET", b"HEAD"):
+                for code in (b"204", b"205", b"304"):
+                    head, body = (await request(server.address, method + b" /" + code +
+                        b" HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")).split(b"\r\n\r\n", 1)
+                    self.assertEqual(code, head.split(b" ", 2)[1])
+                    self.assertEqual(body, b"")
 
     async def test_empty_body_and_sanitized_error(self):
         async def app(scope, receive, send):
