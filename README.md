@@ -29,7 +29,7 @@ The installed `eggdrop` command is equivalent; see the [CLI guide](docs/guides/c
 
 | Application | Server | Example |
 |---|---|---|
-| ASGI (one asyncio loop) | `Server` | [Hello world](examples/hello.py), [FastAPI](examples/fastapi_app.py), [WebSocket echo](examples/websocket_app.py), [Duplex echo](examples/duplex_app.py) |
+| ASGI (one asyncio loop) | `Server` | [Hello world](examples/hello.py), [FastAPI](examples/fastapi_app.py), [WebSocket echo](examples/websocket_app.py), [Duplex echo](examples/duplex_app.py), [Path send](examples/pathsend_app.py) |
 | ASGI (multiple asyncio loops) | `ThreadedServer` | [Threaded FastAPI](examples/threaded_fastapi.py) |
 | WSGI (blocking worker threads) | `WSGIServer` | [Flask](examples/flask_app.py), [Django](examples/django_app.py) |
 | RSGI 1.6 HTTP and WebSockets (one or more loop threads) | `RSGIServer` | [RSGI HTTP](examples/rsgi_app.py), [WebSocket echo](examples/rsgi_websocket_app.py) |

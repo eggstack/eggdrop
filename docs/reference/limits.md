@@ -26,6 +26,12 @@ The `Limits` configuration object can change connection, request-body/header, bu
 
 ASGI and RSGI WebSockets share native limits and application admission. RSGI 1.6 uses empty close frames and denies before acceptance with an HTTP status; its stable interface does not select subprotocols or expose custom close codes. Opt-in RSGI 2.0 has a split reader/writer and an explicit writer close code, with the same bounded underlying WebSocket transport.
 
+ASGI HTTP path-send uses EggServe's descriptor-backed regular-file response,
+not the buffered-response allocation. It accepts one trusted absolute path,
+retains the existing response header and write-deadline limits, and does not
+claim zero-copy, filesystem confinement or path traversal prevention.
+Interrupted file-open work retains admission until it finishes.
+
 Native admission and wire lifetime are distinct: disconnect or response completion does not free an app slot until the application has stopped, including cleanup. There is no force-kill of Python threads or coroutines. Declared HEAD representation length does not allocate payload; body-forbidden responses use canonical suppression. Application exceptions are sanitized before commitment, while errors after commitment close the incomplete stream.
 
 ## Local application admission

@@ -1,6 +1,7 @@
 """ASGI and WSGI serving over EggServe’s HTTP/1.1 runtime."""
 import asyncio
 import contextlib
+from pathlib import Path
 from urllib.parse import unquote_to_bytes
 
 from . import _native
@@ -153,6 +154,7 @@ class Server:
             "asgi": {"version": "3.0", "spec_version": "2.3"},
             "path": unquote_to_bytes(raw_path).decode("utf-8", "replace"),
             "root_path": "",
+            "extensions": {"http.response.pathsend": {}},
         })
         if raw_path.startswith(b"/"):
             scope["raw_path"] = raw_path
@@ -166,6 +168,8 @@ class Server:
         headers = None
         data = bytearray()
         streaming = False
+        body_started = False
+        file_task = None
         send_lock = asyncio.Lock()
 
         async def receive():
@@ -212,9 +216,11 @@ class Server:
                 await send_serial(event)
 
         async def send_serial(event):
-            nonlocal started, ended, status, headers, streaming
+            nonlocal started, ended, status, headers, streaming, body_started, file_task
             if responder.closed:
                 raise OSError("request no longer active")
+            if file_task is not None:
+                raise RuntimeError("path send already selected")
             kind = event["type"]
             if kind == "http.response.start" and not started:
                 status = event["status"]
@@ -236,6 +242,7 @@ class Server:
                 chunk = event.get("body", b"")
                 if not isinstance(chunk, bytes):
                     raise TypeError("body must be bytes")
+                body_started = True
                 more = bool(event.get("more_body", False))
                 # HEAD/body-forbidden responses retain buffered completion.
                 if not streaming and more and scope["method"] != "HEAD" and status not in (204, 205, 304):
@@ -270,6 +277,35 @@ class Server:
                     ended = True
                     if not receive_done.done():
                         receive_done.set_result(None)
+            elif kind == "http.response.pathsend" and started and not ended and not body_started:
+                path = event["path"]
+                if not isinstance(path, str) or "\0" in path or not Path(path).is_absolute():
+                    raise ValueError("path send requires an absolute file path")
+                declared = [v for n, v in headers if n.lower() == b"content-length"]
+                if len(declared) > 1 or (declared and not declared[0].isdigit()):
+                    raise ValueError("invalid file content length")
+                length = int(declared[0]) if declared else None
+                if length is not None and length > 2**64 - 1:
+                    raise ValueError("invalid file content length")
+                file_task = asyncio.create_task(asyncio.to_thread(
+                    responder.complete_file, status, headers, path, None, None, length
+                ))
+                interrupted = False
+                while not file_task.done():
+                    try:
+                        await asyncio.wait({file_task})
+                    except asyncio.CancelledError:
+                        interrupted = True
+                if file_task.cancelled():
+                    raise asyncio.CancelledError
+                try:
+                    file_task.result()
+                    ended = True
+                    if not receive_done.done():
+                        receive_done.set_result(None)
+                finally:
+                    if interrupted:
+                        raise asyncio.CancelledError
             else:
                 raise RuntimeError("unsupported or out-of-order ASGI event")
 
@@ -299,7 +335,10 @@ class Server:
                 if not task.done():
                     task.cancel()
             # Repeated cancellation cannot abandon cleanup or native ownership.
-            cleanup = asyncio.gather(app_task, disconnect, return_exceptions=True)
+            owned = [app_task, disconnect]
+            if file_task is not None:
+                owned.append(file_task)
+            cleanup = asyncio.gather(*owned, return_exceptions=True)
             interrupted = False
             while not cleanup.done():
                 try:

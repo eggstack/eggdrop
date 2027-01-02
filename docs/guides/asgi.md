@@ -65,6 +65,37 @@ ASGI streaming permits continued upload reads after the response starts. For exa
 
 Run [the duplex echo example](../../examples/duplex_app.py) with `python examples/duplex_app.py`. It sends a readiness marker before receiving the upload, then echoes the bytes as they arrive. Use a client that can read a streaming response while sending its request (some HTTP clients buffer one direction). Buffered final responses and the WSGI/RSGI adapters do not provide this behavior. Response trailers and public deployment are not supported. See [limits](../reference/limits.md) for further details.
 
+## File responses
+
+HTTP scopes advertise the [ASGI path-send extension](https://asgi.readthedocs.io/en/latest/extensions.html#path-send),
+`http.response.pathsend`. Send response start with the appropriate headers,
+then one path-send event with an absolute, application-selected file path.
+It replaces body events; do not mix the two or send a second path.
+
+```python
+from pathlib import Path
+
+# Select a fixed file owned by the application.
+file = Path(__file__).with_name("sample.txt").resolve()
+
+async def app(scope, receive, send):
+    await send({"type": "http.response.start", "status": 200,
+                "headers": [(b"content-type", b"text/plain")]})
+    await send({"type": "http.response.pathsend", "path": str(file)})
+```
+
+Run [the file example](../../examples/pathsend_app.py) with
+`python examples/pathsend_app.py`. Starlette's ordinary `FileResponse`
+can use this extension. EggDrop opens a regular file and passes its descriptor
+to the native response transport, without buffering the file in Python.
+This does not advertise zero-copy. A supplied content length must match
+the opened file; HEAD carries the representation length without the body.
+Use stable regular files chosen by trusted application code, never a
+path constructed directly from request input. This is not a filesystem
+sandbox or path traversal prevention mechanism. A missing or invalid file
+with no completed response gives a sanitized server error. Interrupted
+file-open work retains the app admission slot until that work finishes.
+
 ## WebSockets
 
 ASGI WebSocket 2.5 events are supported on the same HTTP/1.1 loopback
