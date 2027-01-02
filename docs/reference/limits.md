@@ -85,7 +85,7 @@ listener is needed.
 
 ## Unsupported behavior
 
-- Public bind addresses, TLS, HTTP/2, HTTP/3, full RSGI 2.0 conformance, WSGI WebSockets, WebSocket extensions including custom HTTP denial responses, and full-duplex uploading/downloading for WSGI/RSGI.
+- Public bind addresses, TLS, HTTP/2, HTTP/3, full RSGI 2.0 conformance, WSGI WebSockets, WebSocket compression and other unsupported extensions, and full-duplex uploading/downloading for WSGI/RSGI.
 - Multiprocess supervision and process-isolation guarantees.
 - Arbitrary custom status reason phrases or hop-by-hop application framing.
 - Full conformance across every ASGI, WSGI or RSGI implementation or deployment environment.

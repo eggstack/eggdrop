@@ -140,11 +140,26 @@ python examples/websocket_app.py
 ```
 
 Connect to `ws://127.0.0.1:8000/socket`. The runnable example echoes text
-and binary messages. Ordinary HTTP requests still work on the same port.
+and binary messages; connect to `/denied` for a custom HTTP denial. Ordinary HTTP requests still work on the same port.
 Both Server and ThreadedServer support ASGI WebSockets. RSGIServer supports
 RSGI 1.6 WebSockets and the opt-in RSGI 2.0 WebSocket preview; WSGI remains HTTP-only. The application must enforce its own Origin and authentication
-policy. Compression/extensions, custom HTTP denial-response extension,
-TLS and public service are not supported.
+policy. Compression, TLS and public service are not supported.
+
+Before accepting, an ASGI application can instead send
+`websocket.http.response.start` followed by one or more
+`websocket.http.response.body` messages when the scope advertises
+`websocket.http.response`. For example, after receiving `websocket.connect`:
+
+```python
+await send({"type": "websocket.http.response.start", "status": 403,
+            "headers": [(b"content-type", b"text/plain")]})
+await send({"type": "websocket.http.response.body", "body": b"Access denied"})
+```
+
+This sends a normal HTTP denial and closes the HTTP/1.1 connection without
+upgrading it. Stream bodies use the normal response bounds and backpressure;
+trailers and application-selected connection framing are not supported.
+Do not send WebSocket accept, close or frame messages after selecting a denial.
 
 By default messages and frames are limited to 1 MiB each, handshake headers to
 32 fields / 8 KiB including server-generated fields. Sends await bounded

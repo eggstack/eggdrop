@@ -6,6 +6,11 @@ from eggdrop import Server
 async def app(scope, receive, send):
     if scope["type"] == "websocket":
         await receive()
+        if scope["path"] == "/denied":
+            await send({"type": "websocket.http.response.start", "status": 403,
+                        "headers": [(b"content-type", b"text/plain")]})
+            await send({"type": "websocket.http.response.body", "body": b"Access denied"})
+            return
         await send({"type": "websocket.accept"})
         while True:
             event = await receive()

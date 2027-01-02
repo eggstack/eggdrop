@@ -11,7 +11,7 @@ async def run_websocket(owner, raw_scope, responder, disconnected):
     raw_path = scope.pop("raw_path")
     scope.update(type="websocket", asgi={"version": "3.0", "spec_version": "2.5"},
                  path=unquote_to_bytes(raw_path).decode("utf-8", "replace"),
-                 root_path="")
+                 root_path="", extensions={"websocket.http.response": {}})
     if raw_path.startswith(b"/"):
         scope["raw_path"] = raw_path
     if owner._lifespan is not None:
@@ -23,6 +23,8 @@ async def run_websocket(owner, raw_scope, responder, disconnected):
     accepted = False
     ended = False
     pending = None
+    denial = None
+    denial_stream = None
 
     def disconnect_event():
         code, reason = responder.close_info()
@@ -90,12 +92,53 @@ async def run_websocket(owner, raw_scope, responder, disconnected):
             raise OSError("WebSocket closed")
 
     async def send(event):
-        nonlocal accepted, ended
+        nonlocal accepted, ended, denial, denial_stream
         async with send_lock:
             if ended or responder.closed:
                 raise OSError("WebSocket closed")
             kind = event["type"]
-            if kind == "websocket.accept" and not accepted:
+            if kind == "websocket.http.response.start" and not accepted and denial is None:
+                if first:
+                    raise RuntimeError("receive websocket.connect first")
+                status = event["status"]
+                if type(status) is not int or not 200 <= status <= 599 or event.get("trailers", False):
+                    raise ValueError("unsupported WebSocket denial status or trailers")
+                headers = []
+                total = 0
+                for name, value in event.get("headers", []):
+                    if not isinstance(name, bytes) or not isinstance(value, bytes):
+                        raise TypeError("headers must be byte pairs")
+                    total += len(name) + len(value)
+                    if len(headers) >= owner.limits.max_response_header_fields or total > owner.limits.max_response_header_bytes:
+                        raise ValueError("response headers exceed limit")
+                    headers.append((name, value))
+                denial = status, headers
+            elif kind == "websocket.http.response.body" and denial is not None:
+                body = event.get("body", b"")
+                if not isinstance(body, bytes):
+                    raise TypeError("body must be bytes")
+                more = bool(event.get("more_body", False))
+                if denial_stream is None:
+                    status, headers = denial
+                    denial_stream = responder.denial_response(status, headers, body, more)
+                if denial_stream is not None:
+                    for offset in range(0, len(body), 64 * 1024):
+                        chunk = body[offset:offset + 64 * 1024]
+                        while True:
+                            future, notify = new_result()
+                            if denial_stream.closed:
+                                raise OSError("WebSocket denial closed")
+                            if denial_stream.try_chunk(chunk, notify):
+                                break
+                            if await wait_result(future) is None:
+                                raise OSError("WebSocket denial closed")
+                    if not more:
+                        denial_stream.finish_stream()
+                if not more:
+                    ended = True
+            elif denial is not None:
+                raise RuntimeError("WebSocket denial already selected")
+            elif kind == "websocket.accept" and not accepted:
                 if first:
                     raise RuntimeError("receive websocket.connect first")
                 subprotocol = event.get("subprotocol")
@@ -156,8 +199,10 @@ async def run_websocket(owner, raw_scope, responder, disconnected):
         if not ended and not responder.closed:
             if accepted:
                 await write("close", code=1000)
-            else:
+            elif denial is None:
                 responder.deny()
+            elif denial_stream is None:
+                responder.fail_denial()
     except asyncio.CancelledError:
         raise
     except Exception:
@@ -165,7 +210,9 @@ async def run_websocket(owner, raw_scope, responder, disconnected):
             with contextlib.suppress(Exception):
                 if accepted:
                     await write("close", code=1011)
-                else:
+                elif denial is not None and denial_stream is None:
+                    responder.fail_denial()
+                elif denial is None:
                     responder.fail()
     finally:
         for task in (app, stop):
@@ -180,6 +227,8 @@ async def run_websocket(owner, raw_scope, responder, disconnected):
                 interrupted = True
         if pending is not None and not pending.done():
             pending.cancel()
+        if denial_stream is not None:
+            denial_stream.release_app()
         responder.release_app()
         if interrupted:
             raise asyncio.CancelledError
