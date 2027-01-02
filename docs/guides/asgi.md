@@ -83,7 +83,7 @@ python examples/websocket_app.py
 Connect to `ws://127.0.0.1:8000/socket`. The runnable example echoes text
 and binary messages. Ordinary HTTP requests still work on the same port.
 Both Server and ThreadedServer support ASGI WebSockets. RSGIServer supports
-RSGI 1.6 WebSockets; WSGI remains HTTP-only. The application must enforce its own Origin and authentication
+RSGI 1.6 WebSockets and the opt-in RSGI 2.0 WebSocket preview; WSGI remains HTTP-only. The application must enforce its own Origin and authentication
 policy. Compression/extensions, custom HTTP denial-response extension,
 TLS and public service are not supported.
 

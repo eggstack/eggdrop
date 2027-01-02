@@ -166,15 +166,15 @@ class RSGI2Tests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(decode(await request(server.address, get(b"/range"))), (206, b"234"))
                 self.assertEqual(decode(await request(server.address, get(b"/missing"))), (404, b""))
 
-    async def test_no_websocket_upgrade_in_preview(self):
+    async def test_websocket_refusal_in_preview(self):
         async def app(scope, proto):
-            self.assertEqual(scope.proto, "http")
-            proto.write(404, [])
+            self.assertEqual(scope.proto, "ws")
+            proto.close(404)
         async with RSGIServer(app, port=0, rsgi_version="2.0") as server:
             wire = (b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade, close\r\n"
                     b"Upgrade: websocket\r\nSec-WebSocket-Version: 13\r\n"
                     b"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n")
-            self.assertNotEqual(decode(await request(server.address, wire))[0], 101)
+            self.assertEqual(decode(await request(server.address, wire))[0], 404)
 
     async def test_writer_abort_truncates_and_keeps_application_admission(self):
         for known in (False, True):

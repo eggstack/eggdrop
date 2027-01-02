@@ -534,7 +534,6 @@ class RSGIServer(ThreadedServer):
         if type(rsgi_version) is not str or rsgi_version not in ("1.6", "2.0"):
             raise ValueError("rsgi_version must be 1.6 or 2.0")
         self._rsgi_version = rsgi_version
-        self._websockets = rsgi_version == "1.6"
         if app_factory:
             factory = app
         else:

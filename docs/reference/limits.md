@@ -24,7 +24,7 @@ ASGI streaming retains one demand-driven upload reader through response commitme
 
 The `Limits` configuration object can change connection, request-body/header, buffered response/header, WebSocket message/frame and selected deadline bounds, within the ranges in the [configuration reference](configuration.md). All four server classes share these per-listener limits; app admission remains independently bounded.
 
-ASGI and RSGI WebSockets share native limits and application admission. RSGI 1.6 uses empty close frames and denies before acceptance with an HTTP status; its stable interface does not select subprotocols or expose custom close codes.
+ASGI and RSGI WebSockets share native limits and application admission. RSGI 1.6 uses empty close frames and denies before acceptance with an HTTP status; its stable interface does not select subprotocols or expose custom close codes. Opt-in RSGI 2.0 has a split reader/writer and an explicit writer close code, with the same bounded underlying WebSocket transport.
 
 Native admission and wire lifetime are distinct: disconnect or response completion does not free an app slot until the application has stopped, including cleanup. There is no force-kill of Python threads or coroutines. Declared HEAD representation length does not allocate payload; body-forbidden responses use canonical suppression. Application exceptions are sanitized before commitment, while errors after commitment close the incomplete stream.
 
@@ -69,7 +69,7 @@ listener is needed.
 
 ## Unsupported behavior
 
-- Public bind addresses, TLS, HTTP/2, HTTP/3, RSGI 2.0, WSGI WebSockets, WebSocket extensions including custom HTTP denial responses, response trailers and full-duplex uploading/downloading for WSGI/RSGI.
+- Public bind addresses, TLS, HTTP/2, HTTP/3, full RSGI 2.0 conformance, WSGI WebSockets, WebSocket extensions including custom HTTP denial responses, response trailers and full-duplex uploading/downloading for WSGI/RSGI.
 - Multiprocess supervision and process-isolation guarantees.
 - Arbitrary custom status reason phrases or hop-by-hop application framing.
 - Full conformance across every ASGI, WSGI or RSGI implementation or deployment environment.
