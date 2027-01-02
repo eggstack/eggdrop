@@ -55,6 +55,8 @@ asyncio.run(main())
 
 The synchronous zero-argument factory executes once on each worker's loop. If `app_factory=False`, the same application object is shared across workers and must be thread-safe. Every worker runs its own lifespan. The global `max_tasks` limits app work across all loops, not per worker. See [threaded FastAPI example](../../examples/threaded_fastapi.py).
 
+If a serving event loop stops unexpectedly, the shared listener stops admitting work and the server attempts to drain all workers and their lifespans. `shutdown()` reports the worker failure; the foreground CLI exits unsuccessfully after cooperative cleanup. Python threads cannot safely be killed: use an external process supervisor with a stop deadline for non-cooperative application work.
+
 ## Streaming
 
 Receive request events until `more_body` is false. Each demand reads at most 64 KiB; the server does not prefetch the upload. A failed upload does not produce successful EOF. Send a response start, followed by one or more response body events. Set `more_body=True` for intermediate events; send a final event with `more_body=False` to end the response.
