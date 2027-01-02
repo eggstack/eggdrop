@@ -11,7 +11,7 @@ import time
 import unittest
 
 from eggdrop import Server, ThreadedServer, WSGIServer
-from test_streaming import assert_pending_write_stalled, small_receive_window
+from test_streaming import assert_pending_write_stalled, read_chunk, small_receive_window
 from test_wire import request
 
 KEY = b"dGhlIHNhbXBsZSBub25jZQ=="
@@ -127,6 +127,92 @@ class WebsocketTests(unittest.IsolatedAsyncioTestCase):
             w.close()
             await w.wait_closed()
         self.assertEqual(len(seen), 1)
+
+    async def test_http_denial_stream_finishes_before_eof_without_upgrade_or_reuse(self):
+        release = asyncio.Event()
+        seen = []
+        async def app(scope, receive, send):
+            seen.append(scope["type"])
+            self.assertEqual(scope["extensions"]["websocket.http.response"], {})
+            self.assertEqual(await receive(), {"type": "websocket.connect"})
+            await send({"type": "websocket.http.response.start", "status": 403,
+                        "headers": [(b"content-type", b"text/plain"),
+                                    (b"set-cookie", b"a=1"), (b"set-cookie", b"b=2")]})
+            with self.assertRaises(RuntimeError):
+                await send({"type": "websocket.accept"})
+            seen.append("accept-rejected")
+            await send({"type": "websocket.http.response.body", "body": b"first", "more_body": True})
+            await release.wait()
+            await send({"type": "websocket.http.response.body", "body": b"x" * (300 * 1024)})
+            with self.assertRaises(OSError):
+                await send({"type": "websocket.accept"})
+            seen.append("late-accept-rejected")
+        async with Server(app, lifespan="off", port=0) as server:
+            r, w, head = await connect(server.address, HANDSHAKE + b"GET /next HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            try:
+                self.assertIn(b"403", head)
+                self.assertNotIn(b"sec-websocket-accept", head.lower())
+                self.assertIn(b"set-cookie: a=1", head.lower())
+                self.assertIn(b"set-cookie: b=2", head.lower())
+                self.assertEqual(await read_chunk(r), b"first")
+                release.set()
+                chunks = []
+                while chunk := await read_chunk(r):
+                    chunks.append(chunk)
+                self.assertEqual(b"".join(chunks), b"x" * (300 * 1024))
+                self.assertEqual(await asyncio.wait_for(r.read(), 5), b"")
+            finally:
+                release.set()
+                w.close()
+                await w.wait_closed()
+        self.assertEqual(seen, ["websocket", "accept-rejected", "late-accept-rejected"])
+
+    async def test_http_denial_buffered_both_owners_and_invalid_framing(self):
+        for owner in (Server, ThreadedServer):
+            for headers, invalid in (
+                ([(b"content-length", b"3")], False),
+                ([(b"content-length", b"9")], True),
+                ([(b"connection", b"upgrade")], True),
+                ([(b"content-length", b"3"), (b"content-length", b"3")], True),
+            ):
+                async def app(scope, receive, send):
+                    await receive()
+                    await send({"type": "websocket.http.response.start", "status": 401,
+                                "headers": headers})
+                    await send({"type": "websocket.http.response.body", "body": b"bad"})
+                async with owner(app, lifespan="off", port=0) as server:
+                    r, w, head = await connect(server.address)
+                    try:
+                        body = await asyncio.wait_for(r.read(), 5)
+                        self.assertNotIn(b"sec-websocket-accept", head.lower())
+                        if invalid:
+                            self.assertIn(b"500", head)
+                            self.assertNotIn(b"bad", body)
+                        else:
+                            self.assertIn(b"401", head)
+                            self.assertEqual(body, b"bad")
+                    finally:
+                        w.close()
+                        await w.wait_closed()
+
+    async def test_http_denial_incomplete_stream_does_not_forge_eof(self):
+        release = asyncio.Event()
+        async def app(scope, receive, send):
+            await receive()
+            await send({"type": "websocket.http.response.start", "status": 429})
+            await send({"type": "websocket.http.response.body", "body": b"first", "more_body": True})
+            await release.wait()
+        async with Server(app, lifespan="off", port=0) as server:
+            r, w, head = await connect(server.address)
+            try:
+                self.assertIn(b"429", head)
+                self.assertEqual(await read_chunk(r), b"first")
+                release.set()
+                self.assertEqual(await asyncio.wait_for(r.read(), 5), b"")
+            finally:
+                release.set()
+                w.close()
+                await w.wait_closed()
 
     async def test_close_reason_and_disconnect_capacity(self):
         seen = []
@@ -336,6 +422,13 @@ class WebsocketTests(unittest.IsolatedAsyncioTestCase):
             wire = await request(server.address,
                                  b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
             self.assertIn(b"Connect a WebSocket to /socket", wire)
+            r, w, head = await connect(server.address, HANDSHAKE.replace(b"/socket", b"/denied"))
+            try:
+                self.assertIn(b"403", head)
+                self.assertEqual(await asyncio.wait_for(r.read(), 5), b"Access denied")
+            finally:
+                w.close()
+                await w.wait_closed()
             r, w, head = await connect(server.address)
             try:
                 self.assertIn(b"101", head)

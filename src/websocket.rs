@@ -15,6 +15,8 @@ enum Handshake {
     Accept(HeaderBlock, Callback),
     Deny,
     DenyStatus(u16),
+    HttpDenial(AppResponse),
+    HttpDenialFailed,
     Failed,
 }
 type CloseInfo = Arc<Mutex<(u16, String, bool)>>;
@@ -144,6 +146,96 @@ impl WebSocketResponder {
             return Err(value_error());
         }
         self.handshake(Handshake::DenyStatus(status))
+    }
+
+    fn denial_response(
+        &self,
+        py: Python<'_>,
+        status: u16,
+        headers: Vec<(Vec<u8>, Vec<u8>)>,
+        body: &Bound<'_, PyBytes>,
+        streaming: bool,
+    ) -> PyResult<Option<Py<Responder>>> {
+        if headers.len() > self.limits.max_response_header_fields
+            || headers
+                .iter()
+                .map(|(name, value)| name.len().saturating_add(value.len()))
+                .sum::<usize>()
+                > self.limits.max_response_header_bytes
+        {
+            return Err(value_error());
+        }
+        let mut block = HeaderBlock::new();
+        let mut declared = None;
+        for (name, value) in &headers {
+            let name = std::str::from_utf8(name).map_err(|_| value_error())?;
+            if name != name.to_ascii_lowercase()
+                || name.starts_with("sec-websocket-")
+                || matches!(
+                    name,
+                    "upgrade"
+                        | "connection"
+                        | "transfer-encoding"
+                        | "host"
+                        | "te"
+                        | "trailer"
+                        | "keep-alive"
+                        | "proxy-connection"
+                )
+            {
+                return Err(value_error());
+            }
+            block
+                .push_bytes(name, value.clone())
+                .map_err(|_| value_error())?;
+            if name == "content-length" {
+                if declared.is_some() || value.is_empty() || !value.iter().all(u8::is_ascii_digit) {
+                    return Err(value_error());
+                }
+                declared = Some(
+                    std::str::from_utf8(value)
+                        .ok()
+                        .and_then(|v| v.parse::<u64>().ok())
+                        .ok_or_else(value_error)?,
+                );
+            }
+        }
+        if matches!(status, 204 | 205 | 304) && (streaming || !body.as_bytes().is_empty())
+            || !streaming && declared.is_some_and(|n| n != body.as_bytes().len() as u64)
+        {
+            return Err(value_error());
+        }
+        let (sender, mut receiver) = oneshot::channel();
+        let (read_requests, _) = mpsc::channel(1);
+        let responder = Responder {
+            is_head: false,
+            limits: self.limits,
+            sender: Mutex::new(Some(sender)),
+            disconnect: Arc::clone(&self.signal),
+            stream: Mutex::new(None),
+            read_requests,
+            permit: Mutex::new(None),
+        };
+        if streaming {
+            responder.start_stream(status, headers)?;
+        } else {
+            responder.complete(status, headers, body)?;
+        }
+        let response = receiver
+            .try_recv()
+            .map_err(|_| closed_error())?
+            .map_err(|_| closed_error())?;
+        let stream = if streaming {
+            Some(Py::new(py, responder)?)
+        } else {
+            None
+        };
+        self.handshake(Handshake::HttpDenial(response))?;
+        Ok(stream)
+    }
+
+    fn fail_denial(&self) -> PyResult<()> {
+        self.handshake(Handshake::HttpDenialFailed)
     }
 
     fn request_read(&self, callback: Callback) -> PyResult<bool> {
@@ -373,6 +465,18 @@ impl Bridge {
                 )
                 .body(ResponseBody::Bytes(Vec::new()))
                 .map_err(|_| ServiceError::internal("response construction")),
+            Handshake::HttpDenial(response) => {
+                capability
+                    .close_after_denial()
+                    .map_err(|_| ServiceError::internal("WebSocket denial failed"))?;
+                response_from_app(response, guard)
+            }
+            Handshake::HttpDenialFailed => {
+                capability
+                    .close_after_denial()
+                    .map_err(|_| ServiceError::internal("WebSocket denial failed"))?;
+                Err(ServiceError::internal("application failed"))
+            }
             Handshake::Failed => Err(ServiceError::internal("application failed")),
         }
     }
