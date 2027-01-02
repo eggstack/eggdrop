@@ -9,7 +9,7 @@ from ._listener import _UNSET, resolve_listener
 from ._lifespan import Lifespan, validate_timeout
 from ._limits import Limits, validate_limits
 from ._proxy import ProxyPolicy, proxy_dispatch, validate_proxy_policy
-from ._shutdown import validate_grace_timeout, wait_for_grace
+from ._shutdown import listener_serving, validate_grace_timeout, wait_for_grace
 from ._websocket import run_websocket
 
 _STREAM_CHUNK = 64 * 1024
@@ -58,6 +58,13 @@ class Server:
     @property
     def limits(self):
         return self._limits
+
+    @property
+    def serving(self) -> bool:
+        """Observe native listener and admission state, not application health."""
+        native = self._server
+        inactive = self._starting or self._closing or self._shutdown_task is not None
+        return listener_serving(native, inactive)
 
     @property
     def admission(self) -> AdmissionSnapshot:

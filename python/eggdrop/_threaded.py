@@ -10,7 +10,7 @@ from ._limits import validate_limits
 from ._listener import _UNSET, resolve_listener
 from ._lifespan import Lifespan, validate_timeout
 from ._proxy import proxy_dispatch, validate_proxy_policy
-from ._shutdown import validate_grace_timeout, wait_for_grace
+from ._shutdown import listener_serving, validate_grace_timeout, wait_for_grace
 
 
 class _Worker:
@@ -190,6 +190,14 @@ class ThreadedServer:
     @property
     def limits(self):
         return self._limits
+
+    @property
+    def serving(self) -> bool:
+        """Observe native listener and admission state, not application health."""
+        with self._lock:
+            native = self._server
+            inactive = self._starting or self._closing or self._shutdown_task is not None
+        return listener_serving(native, inactive)
 
     @property
     def admission(self) -> _native.AdmissionSnapshot:

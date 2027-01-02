@@ -49,6 +49,16 @@ print(snapshot.websocket_admitted, snapshot.websocket_rejected)
 
 The snapshot is available to local Python code only; EggDrop does not expose an HTTP metrics endpoint or change admission, release, deadlines or binding behavior.
 
+All four server classes also expose the read-only boolean `server.serving`.
+It observes whether startup has completed, the native listener owner is still
+running, and admission is open with no shutdown in progress. It is false
+before startup, during shutdown (including graceful drain) and after native
+listener termination, even if the admission semaphore itself remains open.
+Exhausting application slots does not make it false. This is an instantaneous
+local observation, not an application health check or a guarantee that a
+subsequent request will succeed; use independent application health probes
+for ongoing deployment readiness.
+
 To exercise the application cap and recovery locally from a source checkout
 with the wheel installed, run the bounded pressure fixture:
 
