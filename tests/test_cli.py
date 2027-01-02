@@ -426,6 +426,30 @@ class CLI(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(p.returncode, 1)
             self.assertRegex(err, rb"shutdown failed|server shut down unexpectedly")
 
+    async def test_unexpected_worker_loop_stop_drains_listener_and_reports_failure(self):
+        argv = ["fixture_app:unexpected_worker_stop", "--interface", "asgi-threaded",
+                "--port", "0", "--workers", "2", "--max-tasks", "2", "--lifespan", "on"]
+        async with self.child(argv) as p:
+            address = await self.ready(p, "asgi-threaded")
+            status, data = decode(await request(address, GET))
+            self.assertEqual(status, 200)
+            self.assert_gil(data, "asgi")
+            try:
+                await request(address, GET.replace(b"/ ", b"/stop-worker "))
+            except OSError:
+                pass
+            await self.wait_event("worker-stop")
+            _, err = await asyncio.wait_for(p.communicate(), 6)
+            self.assertEqual(p.returncode, 1)
+            self.assertIn(b"worker event loop stopped unexpectedly", err)
+            with self.assertRaises(OSError):
+                await asyncio.open_connection(*address)
+            events = self.read_events()
+            requests = [e.split(":")[1] for e in events if e.startswith("request-thread:")]
+            stopped = [e.split(":")[1] for e in events if e.startswith("asgi-stop-thread:")]
+            self.assertEqual(len(set(requests)), 2)
+            self.assertCountEqual(stopped, requests)
+
     async def test_active_requests_cancel_and_cooperative_cleanup_on_signal_all_adapters(self):
         cases = (
             ("asgi", "fixture_app:asgi", ["--lifespan", "on", "--max-tasks", "2"], "asgi", "asgi-stop"),
