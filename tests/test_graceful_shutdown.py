@@ -84,7 +84,9 @@ class GracefulShutdown(unittest.IsolatedAsyncioTestCase):
                 gate.started.clear()
                 gate.release.clear()
                 gate.finished.clear()
+                self.assertFalse(server.serving)
                 await server.start()
+                self.assertTrue(server.serving)
                 native, address = server._server, server.address
                 initial = native.admission
                 pending = asyncio.create_task(request(address, GET))
@@ -94,6 +96,7 @@ class GracefulShutdown(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(native.admission.owned, 1)
                     waiter = asyncio.create_task(server.shutdown())
                     await wait_sealed(native)
+                    self.assertFalse(server.serving)
                     self.assertFalse(native.application_drained)
                     self.assertTrue(initial.accepting)
                     self.assertFalse(native.admission.accepting)
@@ -108,6 +111,7 @@ class GracefulShutdown(unittest.IsolatedAsyncioTestCase):
                     gate.release.set()
                     self.assertEqual(decode(await asyncio.wait_for(pending, 3)), (200, b"ok"))
                     await asyncio.wait_for(server.shutdown(), 10)
+                    self.assertFalse(server.serving)
                     self.assertTrue(gate.finished.is_set())
                     self.assertTrue(native.application_drained)
                     self.assertEqual(native.admission.owned, 0)
@@ -120,6 +124,38 @@ class GracefulShutdown(unittest.IsolatedAsyncioTestCase):
                         await asyncio.gather(waiter, return_exceptions=True)
                     await asyncio.gather(pending, return_exceptions=True)
                     await server.shutdown()
+
+    async def test_serving_observes_listener_not_capacity_all_adapters(self):
+        gate = Gate()
+        for server in adapters(gate, 0):
+            with self.subTest(adapter=type(server).__name__):
+                gate.started.clear()
+                gate.release.clear()
+                gate.finished.clear()
+                self.assertFalse(server.serving)
+                await server.start()
+                self.assertTrue(server.serving)
+                native, address = server._server, server.address
+                active = [asyncio.create_task(request(address, GET)) for _ in range(2)]
+                try:
+                    async with asyncio.timeout(3):
+                        while native.admission.owned != native.admission.capacity:
+                            await asyncio.sleep(0.01)
+                    self.assertTrue(server.serving)
+                    gate.release.set()
+                    for job in active:
+                        self.assertEqual(decode(await asyncio.wait_for(job, 3)), (200, b"ok"))
+                    await asyncio.to_thread(native.shutdown)
+                    self.assertTrue(native.finished)
+                    self.assertTrue(native.admission.accepting)
+                    self.assertFalse(server.serving)
+                    with self.assertRaises(OSError):
+                        await asyncio.wait_for(asyncio.open_connection(*address), 1)
+                finally:
+                    gate.release.set()
+                    await asyncio.gather(*active, return_exceptions=True)
+                    await server.shutdown()
+                self.assertFalse(server.serving)
 
     async def test_grace_deadline_then_existing_cancellation_all_adapters(self):
         gate = Gate()
