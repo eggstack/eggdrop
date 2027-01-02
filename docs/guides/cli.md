@@ -169,6 +169,58 @@ remain alive until it returns, even after a bounded shutdown error is
 reported. A second interrupt does not bypass those cleanup rules.
 Use an external process manager for restart or force-stop policies.
 
-This entry point does not add public exposure, TLS, HTTP/2, HTTP/3,
-multiprocess supervision or application hot reload. See
+## Supervise the foreground process
+
+On Linux, use the example [systemd service](../../examples/eggdrop.service)
+for a private, loopback-only backend. Create an unprivileged service account,
+install EggDrop and your app into its virtual environment, and adapt the user,
+group, working directory, executable and TOML paths for your installation.
+Keep configuration and secrets private. Use a fixed loopback port if a separate
+[local reverse proxy](reverse-proxy.md) needs a stable backend address.
+
+After reviewing the adapted unit on the target host, an administrator can
+install it as `/etc/systemd/system/eggdrop.service` and run:
+
+```sh
+sudo systemd-analyze verify /etc/systemd/system/eggdrop.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now eggdrop.service
+sudo journalctl -u eggdrop.service -f
+```
+
+The example sends SIGTERM for cooperative shutdown and allows 30 seconds for
+exit before systemd escalates to SIGKILL for remaining processes in the unit's
+control group. Adjust that outer deadline for your app's grace and lifecycle
+budgets; forced termination can interrupt in-flight work or application
+cleanup. The manager restarts failed exits with a delay and start-rate limit,
+but does not restart argument/configuration exit code 2 or an intentional
+stop. See [systemd.service](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html)
+and [systemd.kill](https://www.freedesktop.org/software/systemd/man/latest/systemd.kill.html).
+
+`Type=exec` confirms that the executable was launched, **not** that startup
+or application health has succeeded. Use the JSON readiness line for startup
+coordination, and independently probe an application-defined HTTP health
+endpoint from within the private listener's network namespace, respecting
+any proxy authentication policy. Keep health endpoints private. A successful
+old readiness event or a reachable socket is not ongoing health. Configure
+monitoring or the orchestrator to remove unhealthy instances from routing and
+restart stuck processes; restart-on-exit alone cannot detect a hung app.
+
+The same process boundary applies on other platforms:
+
+- Linux containers: run EggDrop directly using exec-form `ENTRYPOINT`, set
+  a finite [container stop timeout](https://docs.docker.com/reference/cli/docker/container/stop/),
+  and keep the reverse proxy in the same private network namespace if needed.
+  Publishing a port does not make a container's loopback listener reachable
+  from another namespace. Configure restart and health policies separately.
+- macOS: a [launchd job](https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPSystemStartup/Chapters/CreatingLaunchdJobs.html)
+  can manage the foreground executable with explicit `ProgramArguments`,
+  restart policy and a finite stop timeout (`ExitTimeOut` in `launchd.plist`).
+- Windows: use a process supervisor that can deliver the console CTRL-Break
+  event for cooperative stop and forcibly terminate its owned process tree
+  after a deadline. EggDrop is not itself a Windows service.
+
+These are supervisor configurations, not EggDrop's own process-management
+features. They do not add public exposure, TLS, HTTP/2, HTTP/3, in-process
+worker replacement or application hot reload. See
 [limits and unsupported behavior](../reference/limits.md).
