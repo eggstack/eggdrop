@@ -73,6 +73,11 @@ class ExampleTest(unittest.IsolatedAsyncioTestCase):
                     b"Content-Length: " + str(len(payload)).encode() + b"\r\n\r\n" + payload)
             self.assertEqual(decode(await request(server.address, wire)), (200, payload))
 
+    async def test_pathsend(self):
+        async with self.factory("pathsend_app.py")(port=0) as server:
+            self.assertEqual(decode(await request(server.address, GET)),
+                             (200, (EXAMPLES / "sample.txt").read_bytes()))
+
     async def test_duplex(self):
         from test_request_streaming import read_head
         from test_streaming import read_chunk

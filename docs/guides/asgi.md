@@ -55,6 +55,8 @@ asyncio.run(main())
 
 The synchronous zero-argument factory executes once on each worker's loop. If `app_factory=False`, the same application object is shared across workers and must be thread-safe. Every worker runs its own lifespan. The global `max_tasks` limits app work across all loops, not per worker. See [threaded FastAPI example](../../examples/threaded_fastapi.py).
 
+If a serving event loop stops unexpectedly, the shared listener stops admitting work and the server attempts to drain all workers and their lifespans. `shutdown()` reports the worker failure; the foreground CLI exits unsuccessfully after cooperative cleanup. Python threads cannot safely be killed: use an external process supervisor with a stop deadline for non-cooperative application work.
+
 ## Streaming
 
 Receive request events until `more_body` is false. Each demand reads at most 64 KiB; the server does not prefetch the upload. A failed upload does not produce successful EOF. Send a response start, followed by one or more response body events. Set `more_body=True` for intermediate events; send a final event with `more_body=False` to end the response.
@@ -64,6 +66,37 @@ Backpressure is asynchronous: await each `send`. A final body can complete the r
 ASGI streaming permits continued upload reads after the response starts. For example, an application can send an initial response chunk while a client is still uploading, then await additional request events. A pending receive remains active across response commitment. The upload is still demand-driven and subject to the cumulative body limit and EggServe's body deadline. A final response abandons any remaining upload; the connection may close rather than be reused. A failed upload after commitment closes an incomplete response instead of sending a second status.
 
 Run [the duplex echo example](../../examples/duplex_app.py) with `python examples/duplex_app.py`. It sends a readiness marker before receiving the upload, then echoes the bytes as they arrive. Use a client that can read a streaming response while sending its request (some HTTP clients buffer one direction). Buffered final responses and the WSGI/RSGI adapters do not provide this behavior. Response trailers and public deployment are not supported. See [limits](../reference/limits.md) for further details.
+
+## File responses
+
+HTTP scopes advertise the [ASGI path-send extension](https://asgi.readthedocs.io/en/latest/extensions.html#path-send),
+`http.response.pathsend`. Send response start with the appropriate headers,
+then one path-send event with an absolute, application-selected file path.
+It replaces body events; do not mix the two or send a second path.
+
+```python
+from pathlib import Path
+
+# Select a fixed file owned by the application.
+file = Path(__file__).with_name("sample.txt").resolve()
+
+async def app(scope, receive, send):
+    await send({"type": "http.response.start", "status": 200,
+                "headers": [(b"content-type", b"text/plain")]})
+    await send({"type": "http.response.pathsend", "path": str(file)})
+```
+
+Run [the file example](../../examples/pathsend_app.py) with
+`python examples/pathsend_app.py`. Starlette's ordinary `FileResponse`
+can use this extension. EggDrop opens a regular file and passes its descriptor
+to the native response transport, without buffering the file in Python.
+This does not advertise zero-copy. A supplied content length must match
+the opened file; HEAD carries the representation length without the body.
+Use stable regular files chosen by trusted application code, never a
+path constructed directly from request input. This is not a filesystem
+sandbox or path traversal prevention mechanism. A missing or invalid file
+with no completed response gives a sanitized server error. Interrupted
+file-open work retains the app admission slot until that work finishes.
 
 ## WebSockets
 

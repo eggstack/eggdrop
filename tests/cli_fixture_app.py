@@ -88,6 +88,15 @@ async def asgi(scope, receive, send):
             stamp(f"drain-return-thread:{threading.get_ident()}")
 
 
+async def unexpected_worker_stop(scope, receive, send):
+    await asgi(scope, receive, send)
+    if scope["type"] == "http":
+        stamp(f"request-thread:{threading.get_ident()}")
+        if scope["path"] == "/stop-worker":
+            stamp("worker-stop")
+            asyncio.get_running_loop().stop()
+
+
 def asgi_factory():
     stamp("asgi-factory")
     return asgi

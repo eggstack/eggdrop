@@ -26,6 +26,7 @@ class _Worker:
         self.startup_task = None
         self.drain_future = None
         self.stopping = False
+        self._unexpected_stop = False
 
     def _thread_main(self):
         try:
@@ -37,6 +38,11 @@ class _Worker:
         self.ready.set_result(None)
         try:
             self.loop.run_forever()
+            if not self.stopping:
+                self._unexpected_stop = True
+                self.supervisor._worker_failed()
+                # Resume once so the owner can cancel tasks and shut down lifespan.
+                self.loop.run_forever()
             self.loop.run_until_complete(self.loop.shutdown_asyncgens())
             self.loop.run_until_complete(self.loop.shutdown_default_executor())
         except BaseException:
@@ -110,6 +116,8 @@ class _Worker:
 
     async def stop(self):
         if not self.thread.is_alive():
+            if self._unexpected_stop:
+                raise RuntimeError("worker event loop stopped unexpectedly")
             return
         if not self.stopping:
             await asyncio.wait_for(asyncio.shield(asyncio.wrap_future(self.ready)), 2)
@@ -131,6 +139,8 @@ class _Worker:
             raise RuntimeError("worker thread did not exit")
         if error is not None:
             raise error
+        if self._unexpected_stop:
+            raise RuntimeError("worker event loop stopped unexpectedly")
 
 
 class ThreadedServer:
@@ -258,6 +268,9 @@ class ThreadedServer:
         with self._lock:
             self._failed = True
             self._closing = True
+            native = self._server
+            if native is not None:
+                native.seal_admission()
         with contextlib.suppress(RuntimeError):
             self._loop.call_soon_threadsafe(self._handle_failure)
 

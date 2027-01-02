@@ -77,9 +77,13 @@ reference behavior. Until then label it a preview and list omissions.
 
 ### P2. Complete useful ASGI and WSGI extension contracts
 
-**Status:** ASGI HTTP advertises 2.3 and WebSocket 2.5; denial-response,
-trailers and specialized send extensions are not yet qualified. WSGI
-supports the current bounded blocking subset.
+**Status:** ASGI HTTP advertises 2.3, WebSocket 2.5, and HTTP path-send
+over the existing native descriptor-backed file response. Local ordinary
+and free-threaded application/framework tests exercise path-send, HEAD,
+bounds, cancellation and recovery. Fresh installed-wheel cross-platform
+qualification and file mutation/short-read witnesses remain separate gates.
+Denial-response, trailers and zero-copy send are unadvertised. WSGI supports
+the current bounded blocking subset.
 
 - Check ASGI specification/version semantics against real wire and framework
   tests. Advertise extensions only when the active transport implements them.
@@ -87,10 +91,9 @@ supports the current bounded blocking subset.
   contract. Qualify refusal head and streaming body, disconnect mid-denial,
   physical connection close and no subsequent H1 reuse. Ordinary tunnel
   denial does not prove this behavior.
-- Evaluate pathsend/zero-copy via a real native file or OS send path. If the
-  implementation copies bytes, call it copying, not zero-copy. Test path
-  selection, file changes, short reads, cancellation, memory budget, exact
-  completion, and platform/transport fallbacks.
+- Qualify descriptor-backed path-send file mutation, short reads and
+  platform/transport fallbacks. Evaluate zero-copy separately via a real
+  OS send path; do not equate a descriptor-backed response with zero-copy.
 - Implement trailers only with an actual upstream response-trailer path:
   verify final body/trailer ordering, invalid fields, no-body responses,
   incomplete streams, and per-protocol advertisement.
