@@ -79,6 +79,35 @@ class WSGITest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(decode(wire)[0], 200)
         self.assertEqual(seen, [b"", b"ab", b"c\n", 2, b"12", [b"z\n", b"end"], b"", []])
 
+    async def test_readinto_short_body_and_unchanged_destination_on_error(self):
+        seen = []
+        def app(env, start):
+            inp = env["wsgi.input"]
+            buf = bytearray(b"######")
+            try:
+                count = inp.readinto(memoryview(buf)[1:5])
+            except OSError:
+                seen.append(("interrupted", bytes(buf)))
+                raise
+            seen.append((count, bytes(buf), inp.readinto(buf)))
+            start("200 OK", [])
+            return [b"ok"]
+
+        async with WSGIServer(app, port=0, workers=1) as server:
+            prefix = b"POST / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n"
+            for framed in (
+                b"Content-Length: 3\r\n\r\nabc",
+                b"Transfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n",
+            ):
+                self.assertEqual(decode(await request(server.address, prefix + framed))[2], b"ok")
+                await drain_tasks(server)
+            failed = await request(server.address, prefix +
+                b"Transfer-Encoding: chunked\r\n\r\n3\r\nabc\r\ninvalid\r\n")
+            self.assertNotIn(b"200 OK", failed)
+            await drain_tasks(server)
+        self.assertEqual(seen, [(3, b"#abc##", 0), (3, b"#abc##", 0),
+                                ("interrupted", b"######")])
+
     async def test_flask_known_and_chunked_upload(self):
         from flask import Flask, request as flask_request
         app = Flask(__name__)
